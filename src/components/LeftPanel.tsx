@@ -1,0 +1,757 @@
+import { useMemo, useRef, useState } from 'react';
+import { Plus, Upload, HelpCircle } from 'lucide-react';
+import Tooltip from './Tooltip';
+
+export type UploadedDataset = {
+  file: File;
+  columns: string[];
+  rowCount: number; // excludes header
+  previewRows: string[][]; // up to 5 rows
+};
+
+export type CriteriaTriple = { a: string; b: string; c: string };
+
+export type MeasureKey = 'mi_proxy_tvd' | 'repair_maxsat' | 'tuple_contribution';
+
+export type MeasureConfigState = {
+  enabled: Record<MeasureKey, boolean>;
+  epsilon: Record<MeasureKey, string>; // validated 0..10
+  tupleK: number;
+};
+
+export type ModelKey = 'random_forest' | 'neural_network';
+
+export type ModelConfigState = {
+  enabled: Record<ModelKey, boolean>;
+};
+
+function parseCsvLine(line: string): string[] {
+  // Minimal CSV parser (handles quotes). Good enough for demo datasets.
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out.map((s) => s.trim());
+}
+
+async function readFileText(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.readAsText(file);
+  });
+}
+
+async function parseCsv(file: File): Promise<UploadedDataset> {
+  const text = await readFileText(file);
+  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (!lines.length) return { file, columns: [], rowCount: 0, previewRows: [] };
+
+  const columns = parseCsvLine(lines[0]);
+  const rows = lines.slice(1).map(parseCsvLine);
+
+  // Validate: reject NaNs / missing values and reject non-categorical string columns.
+  // (Categorical strings are allowed; free-form strings are not.)
+  const maxScan = Math.min(rows.length, 2000);
+  const uniques: Array<Set<string>> = columns.map(() => new Set());
+  const stringCounts: number[] = columns.map(() => 0);
+
+  const uniqueThreshold = Math.min(50, Math.max(10, Math.floor(rows.length * 0.2)));
+
+  for (let i = 0; i < maxScan; i++) {
+    const r = rows[i] ?? [];
+    for (let j = 0; j < columns.length; j++) {
+      const raw = (r[j] ?? '').trim();
+
+      // NaN / missing check
+      if (raw.length === 0 || /^nan$/i.test(raw)) {
+        throw new Error(`Invalid value detected: NaN/missing in column "${columns[j]}" (row ${i + 2}).`);
+      }
+
+      // string vs numeric check
+      const num = Number(raw);
+      const isNumeric = Number.isFinite(num) && raw !== '';
+      if (!isNumeric) {
+        stringCounts[j] += 1;
+        if (uniques[j].size <= uniqueThreshold + 1) uniques[j].add(raw);
+      }
+    }
+  }
+
+  for (let j = 0; j < columns.length; j++) {
+    if (stringCounts[j] === 0) continue; // numeric column
+    // If there are too many unique string values, treat as free-form strings and reject.
+    if (uniques[j].size > uniqueThreshold) {
+      throw new Error(
+        `String data detected in column "${columns[j]}" that does not look categorical (too many unique values). ` +
+          `Please encode it as categorical or numeric before uploading.`
+      );
+    }
+  }
+
+  return { file, columns, rowCount: rows.length, previewRows: rows.slice(0, 5) };
+}
+
+function formatCriteriaList(items: CriteriaTriple[]): string {
+  if (!items.length) return '';
+  return items.map((t) => `${t.a}, ${t.b} | ${t.c}`).join(' ; ');
+}
+
+function MeasureRow({
+  label,
+  description,
+  enabled,
+  onEnabledChange,
+}: {
+  label: string;
+  description: string;
+  enabled: boolean;
+  onEnabledChange: (v: boolean) => void;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <label className="flex items-start gap-3">
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => onEnabledChange(e.target.checked)}
+          className="mt-1 cool-check"
+        />
+        <span className="text-sm font-semibold text-white flex items-center gap-2">
+          {label}
+          <Tooltip label={description}>
+            <HelpCircle className="w-4 h-4 text-white/45 hover:text-white/80" />
+          </Tooltip>
+        </span>
+      </label>
+    </div>
+  );
+}
+
+function EpsilonControl({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+      <div className="text-sm font-semibold text-white">Privacy budget ε ∈ [0, 10]</div>
+      <input
+        type="number"
+        min={0}
+        max={10}
+        step={0.1}
+        placeholder="value smaller than 10"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60"
+      />
+    </div>
+  );
+}
+
+const selectClass =
+  'px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 ' +
+  'focus:outline-none focus:ring-2 focus:ring-pink-500/70';
+
+const optionStyle: React.CSSProperties = { backgroundColor: '#0f172a', color: '#ffffff' };
+
+export default function LeftPanel({
+  dataset,
+  setDataset,
+  criteria1,
+  setCriteria1,
+  criteria2,
+  setCriteria2,
+  measures,
+  setMeasures,
+  compareToTruth,
+  setCompareToTruth,
+  models,
+  setModels,
+  onRun,
+  canRun,
+  isRunning,
+}: {
+  dataset: UploadedDataset | null;
+  setDataset: (d: UploadedDataset | null) => void;
+  criteria1: CriteriaTriple[];
+  setCriteria1: (v: CriteriaTriple[]) => void;
+  criteria2: CriteriaTriple[];
+  setCriteria2: (v: CriteriaTriple[]) => void;
+  measures: MeasureConfigState;
+  setMeasures: (v: MeasureConfigState) => void;
+  compareToTruth: boolean;
+  setCompareToTruth: (v: boolean) => void;
+  models: ModelConfigState;
+  setModels: (v: ModelConfigState) => void;
+  onRun: () => void;
+  canRun: boolean;
+  isRunning: boolean;
+}) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [parseError, setParseError] = useState<string | null>(null);
+
+  const [openC1, setOpenC1] = useState(false);
+  const [openC2, setOpenC2] = useState(false);
+
+  const columns = dataset?.columns ?? [];
+  const [c1Draft, setC1Draft] = useState<CriteriaTriple>({ a: '', b: '', c: '' });
+  const [c2Draft, setC2Draft] = useState<CriteriaTriple>({ a: '', b: '', c: '' });
+
+  const criteria1Text = useMemo(() => formatCriteriaList(criteria1), [criteria1]);
+  const criteria2Text = useMemo(() => formatCriteriaList(criteria2), [criteria2]);
+
+  const onPickFile = async (file: File) => {
+    setParseError(null);
+    try {
+      const parsed = await parseCsv(file);
+      setDataset(parsed); // overwrites old dataset
+
+      // Reset criteria when dataset changes
+      setCriteria1([]);
+      setCriteria2([]);
+      setOpenC1(false);
+      setOpenC2(false);
+      setC1Draft({ a: '', b: '', c: '' });
+      setC2Draft({ a: '', b: '', c: '' });
+    } catch (e: any) {
+      setParseError(e?.message ?? 'Failed to parse CSV');
+      alert(e?.message ?? 'Failed to parse CSV');
+    }
+  };
+
+  return (
+    <div className="glass-card p-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-extrabold tracking-tight">Parameters Configuration</h2>
+          <p className="mt-1 text-sm text-white">
+            Upload a CSV, define criteria, select measures and model, then run to see the histograms.
+          </p>
+        </div>
+      </div>
+
+      <div className="divider" />
+
+      {/* Upload */}
+      <div className="space-y-2">
+        <label className="label">Upload Dataset (CSV)</label>
+
+        <div
+          className={[
+            'group flex flex-col gap-2 items-center justify-center w-full px-4 py-7 border-2 border-dashed rounded-2xl cursor-pointer transition-colors',
+            isDragging
+              ? 'border-aurora-400/80 bg-slate-900/10'
+              : 'border-white/15 hover:border-aurora-400/70 hover:bg-slate-900/10',
+          ].join(' ')}
+          onClick={() => fileInputRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragging(false);
+            const file = e.dataTransfer.files?.[0];
+            if (file) void onPickFile(file);
+          }}
+        >
+          <div className="flex items-center gap-2 text-white">
+            <Upload className="w-5 h-5 text-neon-cyan" />
+            <span className="text-sm font-semibold">Click to upload or drag & drop</span>
+          </div>
+          <span className="text-xs text-white/55">CSV only • New upload overwrites previous</span>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,text/csv"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void onPickFile(file);
+              e.currentTarget.value = '';
+            }}
+          />
+        </div>
+
+        {parseError && <div className="text-sm text-red-300">{parseError}</div>}
+
+        {/* File info + stats */}
+        {dataset && (
+          <div className="mt-3 rounded-2xl border border-white/10 bg-slate-900/5 p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-white">{dataset.file.name}</div>
+                <div className="text-xs text-white/65 mt-1">
+                  {dataset.rowCount} rows • {dataset.columns.length} columns
+                </div>
+              </div>
+              <button type="button" onClick={() => setDataset(null)} className="text-xs text-white/70 hover:text-white">
+                Remove
+              </button>
+            </div>
+
+            {/* preview */}
+            <div className="mt-3">
+              <div className="text-xs font-semibold text-white/80 mb-2">Preview (first rows)</div>
+              <div className="max-h-36 overflow-auto rounded-xl border border-white/10 bg-ink-900/40">
+                <table className="min-w-full text-xs">
+                  <thead className="sticky top-0 bg-ink-900/70 backdrop-blur">
+                    <tr>
+                      {dataset.columns.map((c) => (
+                        <th
+                          key={c}
+                          className="px-2 py-2 text-left font-semibold text-white/80 border-b border-white/10"
+                        >
+                          {c}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dataset.previewRows.map((r, idx) => (
+                      <tr key={idx} className="odd:bg-slate-900/[0.03]">
+                        {dataset.columns.map((_, j) => (
+                          <td key={j} className="px-2 py-2 text-white/75 border-b border-white/5 align-top">
+                            {r[j] ?? ''}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                    {dataset.previewRows.length === 0 && (
+                      <tr>
+                        <td colSpan={dataset.columns.length || 1} className="px-2 py-3 text-white text-center">
+                          No data rows found.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Criteria builder */}
+      <div className="mt-6 space-y-4">
+        {/* Criteria set 1 */}
+        <div>
+          <div className="flex items-center justify-between">
+            <label className="label">Criteria set 1</label>
+            <span className="text-[11px] text-white/45">Format: col1 , col2 | col3</span>
+          </div>
+
+          <div className="flex items-center gap-2 mt-2">
+            <input type="text" readOnly value={criteria1Text} placeholder="Click + to add criteria" className="input" />
+            <button
+              type="button"
+              className="btn-secondary px-3 py-3"
+              onClick={() => {
+                if (!dataset) return;
+                setOpenC1((v) => !v);
+              }}
+              aria-label="Add criterion to set 1"
+            >
+              <Plus className="w-5 h-5" />
+            </button>
+          </div>
+
+          {openC1 && dataset && (
+            <div className="mt-2 p-4 rounded-2xl border border-white/10 bg-slate-900/5">
+              <div className="flex flex-wrap gap-2 items-center">
+                <select
+                  className={selectClass}
+                  value={c1Draft.a}
+                  onChange={(e) => setC1Draft({ ...c1Draft, a: e.target.value })}
+                >
+                  <option style={optionStyle} value="">
+                    Select…
+                  </option>
+                  {columns.map((c) => (
+                    <option style={optionStyle} key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <span className="text-white/70">,</span>
+
+                <select
+                  className={selectClass}
+                  value={c1Draft.b}
+                  onChange={(e) => setC1Draft({ ...c1Draft, b: e.target.value })}
+                >
+                  <option style={optionStyle} value="">
+                    Select…
+                  </option>
+                  {columns.map((c) => (
+                    <option style={optionStyle} key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <span className="text-white/70">|</span>
+
+                <select
+                  className={selectClass}
+                  value={c1Draft.c}
+                  onChange={(e) => setC1Draft({ ...c1Draft, c: e.target.value })}
+                >
+                  <option style={optionStyle} value="">
+                    Select…
+                  </option>
+                  {columns.map((c) => (
+                    <option style={optionStyle} key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  className="ml-auto btn-secondary"
+                  onClick={() => {
+                    if (!c1Draft.a || !c1Draft.b || !c1Draft.c) return;
+                    setCriteria1([...criteria1, c1Draft]);
+                    setC1Draft({ a: '', b: '', c: '' });
+                  }}
+                >
+                  Add
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => setOpenC1(false)}>
+                  Close
+                </button>
+              </div>
+
+              {criteria1.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {criteria1.map((t, idx) => (
+                    <span key={idx} className="pill">
+                      {t.a}, {t.b} | {t.c}
+                      <button
+                        type="button"
+                        className="ml-1 text-white/60 hover:text-white"
+                        onClick={() => setCriteria1(criteria1.filter((_, i) => i !== idx))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Criteria set 2 */}
+        <div>
+          <div className="flex items-center justify-between">
+            <label className="label">Criteria set 2</label>
+            <span className="text-[11px] text-white/45">Format: col1 , col2 | col3</span>
+          </div>
+
+          <div className="flex items-center gap-2 mt-2">
+            <input type="text" readOnly value={criteria2Text} placeholder="Click + to add criteria" className="input" />
+            <button
+              type="button"
+              className="btn-secondary px-3 py-3"
+              onClick={() => {
+                if (!dataset) return;
+                setOpenC2((v) => !v);
+              }}
+              aria-label="Add criterion to set 2"
+            >
+              <Plus className="w-5 h-5" />
+            </button>
+          </div>
+
+          {openC2 && dataset && (
+            <div className="mt-2 p-4 rounded-2xl border border-white/10 bg-slate-900/5">
+              <div className="flex flex-wrap gap-2 items-center">
+                <select
+                  className={selectClass}
+                  value={c2Draft.a}
+                  onChange={(e) => setC2Draft({ ...c2Draft, a: e.target.value })}
+                >
+                  <option style={optionStyle} value="">
+                    Select…
+                  </option>
+                  {columns.map((c) => (
+                    <option style={optionStyle} key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <span className="text-white/70">,</span>
+
+                <select
+                  className={selectClass}
+                  value={c2Draft.b}
+                  onChange={(e) => setC2Draft({ ...c2Draft, b: e.target.value })}
+                >
+                  <option style={optionStyle} value="">
+                    Select…
+                  </option>
+                  {columns.map((c) => (
+                    <option style={optionStyle} key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <span className="text-white/70">|</span>
+
+                <select
+                  className={selectClass}
+                  value={c2Draft.c}
+                  onChange={(e) => setC2Draft({ ...c2Draft, c: e.target.value })}
+                >
+                  <option style={optionStyle} value="">
+                    Select…
+                  </option>
+                  {columns.map((c) => (
+                    <option style={optionStyle} key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  className="ml-auto btn-secondary"
+                  onClick={() => {
+                    if (!c2Draft.a || !c2Draft.b || !c2Draft.c) return;
+                    setCriteria2([...criteria2, c2Draft]);
+                    setC2Draft({ a: '', b: '', c: '' });
+                  }}
+                >
+                  Add
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => setOpenC2(false)}>
+                  Close
+                </button>
+              </div>
+
+              {criteria2.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {criteria2.map((t, idx) => (
+                    <span key={idx} className="pill">
+                      {t.a}, {t.b} | {t.c}
+                      <button
+                        type="button"
+                        className="ml-1 text-white/60 hover:text-white"
+                        onClick={() => setCriteria2(criteria2.filter((_, i) => i !== idx))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Measures */}
+      <div className="mt-6">
+        <h3 className="text-xl font-extrabold text-white">Measure Estimation</h3>
+        <p className="mt-1 text-sm text-white">Choose one or more measures for estimating the unfairness.</p>
+
+        <div className="mt-4 space-y-4">
+          {/* MI Proxy */}
+          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+            <MeasureRow
+              label="Mutual Information Proxy (TVD)"
+              description="Estimates dependence between protected attribute and outcome via a proxy mutual information measure, using TVD-based formulation."
+              enabled={measures.enabled.mi_proxy_tvd}
+              onEnabledChange={(v) => setMeasures({ ...measures, enabled: { ...measures.enabled, mi_proxy_tvd: v } })}
+            />
+            {measures.enabled.mi_proxy_tvd && (
+              <EpsilonControl
+                value={measures.epsilon.mi_proxy_tvd}
+                onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, mi_proxy_tvd: v } })}
+              />
+            )}
+          </div>
+
+          {/* Repair MaxSAT */}
+          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+            <MeasureRow
+              label="Repair MaxSAT Proxy"
+              description="Approximates unfairness via data repair formulated as a MaxSAT optimization problem (proxy repair)."
+              enabled={measures.enabled.repair_maxsat}
+              onEnabledChange={(v) => setMeasures({ ...measures, enabled: { ...measures.enabled, repair_maxsat: v } })}
+            />
+            {measures.enabled.repair_maxsat && (
+              <EpsilonControl
+                value={measures.epsilon.repair_maxsat}
+                onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, repair_maxsat: v } })}
+              />
+            )}
+          </div>
+
+          {/* Tuple Contribution */}
+          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+            <MeasureRow
+              label="Tuple Contribution"
+              description="Ranks tuples by their contribution to unfairness and estimates the measure from the top-k influential tuples."
+              enabled={measures.enabled.tuple_contribution}
+              onEnabledChange={(v) =>
+                setMeasures({
+                  ...measures,
+                  enabled: { ...measures.enabled, tuple_contribution: v },
+                })
+              }
+            />
+
+            {measures.enabled.tuple_contribution && (
+              <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold text-white">k value</span>
+                  <Tooltip label="k is the number of top-contributing tuples used to approximate the measure (higher k uses more tuples, typically reducing variance but increasing computation).">
+                    <HelpCircle className="w-4 h-4 text-white/50 hover:text-white" />
+                  </Tooltip>
+                </div>
+                <input
+                  type="number"
+                  value={measures.tupleK}
+                  onChange={(e) => setMeasures({ ...measures, tupleK: parseInt(e.target.value) || 1 })}
+                  min={1}
+                  className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60"
+                />
+              </div>
+            )}
+
+            {measures.enabled.tuple_contribution && (
+              <EpsilonControl
+                value={measures.epsilon.tuple_contribution}
+                onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, tuple_contribution: v } })}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Models */}
+      <div className="mt-6">
+        <h3 className="text-xl font-extrabold text-white">Models</h3>
+        <p className="mt-1 text-sm text-white">Optionally, choose models for verifying the unfairness.</p>
+
+        <div className="mt-4 space-y-4">
+          <div className="flex items-start justify-between gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+            <label className="flex items-start gap-3">
+              <input
+                type="checkbox"
+                checked={models.enabled.random_forest}
+                onChange={(e) =>
+                  setModels({
+                    ...models,
+                    enabled: { ...models.enabled, random_forest: e.target.checked },
+                  })
+                }
+                className="mt-1 cool-check"
+              />
+              <div>
+                <div className="text-sm font-semibold text-white">Random Forest</div>
+                <div className="text-xs text-white mt-1">Strong baseline, fast training</div>
+              </div>
+            </label>
+          </div>
+
+          <div className="flex items-start justify-between gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+            <label className="flex items-start gap-3">
+              <input
+                type="checkbox"
+                checked={models.enabled.neural_network}
+                onChange={(e) =>
+                  setModels({
+                    ...models,
+                    enabled: { ...models.enabled, neural_network: e.target.checked },
+                  })
+                }
+                className="mt-1 cool-check"
+              />
+              <div>
+                <div className="text-sm font-semibold text-white">Neural Network</div>
+                <div className="text-xs text-white mt-1">Flexible, expressive model</div>
+              </div>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {/* Admin Mode */}
+      <div className="mt-6">
+        <h3 className="text-xl font-extrabold text-white">Admin Mode</h3>
+        <p className="mt-1 text-sm text-white">Displays the non-noisy values to compare to ground truth values.</p>
+        <div className="mt-4 flex items-start gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+          <input
+            type="checkbox"
+            id="compareTruth"
+            checked={compareToTruth}
+            onChange={(e) => setCompareToTruth(e.target.checked)}
+            className="mt-1 cool-check"
+          />
+          <label htmlFor="compareTruth" className="text-sm font-semibold text-white">
+            Activate admin mode
+          </label>
+        </div>
+      </div>
+
+      {/* Run button */}
+      <div className="mt-8">
+        <button
+          type="button"
+          className="btn-run w-full"
+          disabled={!canRun || isRunning}
+          onClick={onRun}
+          title={!canRun ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
+        >
+          <PlayIcon spinning={isRunning} />
+          {isRunning ? 'Running…' : 'Run'}
+        </button>
+        {!canRun && (
+          <p className="mt-2 text-xs text-white/55">
+            Tip: upload a CSV, add at least one criterion to each set, and enable at least one measure.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PlayIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <span className={spinning ? 'animate-spin' : ''}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+        <path d="M8 5v14l11-7L8 5z" fill="currentColor" opacity="0.95" />
+      </svg>
+    </span>
+  );
+}

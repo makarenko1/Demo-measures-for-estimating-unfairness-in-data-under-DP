@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+import io
+import traceback
+from typing import Literal, Optional
+
+import pandas as pd
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from .measures.proxy_mutual_information_tvd import ProxyMutualInformationTVD
+from .measures.proxy_repair_maxsat import ProxyRepairMaxSat
+from .measures.tuple_contribution import TupleContribution
+from .model_verification import verify_models_for_criteria_sets
+
+MeasureKey = Literal["mi_proxy_tvd", "repair_maxsat", "tuple_contribution"]
+ModelKey = Literal["random_forest", "neural_network"]
+
+
+class CriteriaTriple(BaseModel):
+    a: str
+    b: str
+    c: str = ""
+
+
+class MeasureRequest(BaseModel):
+    key: MeasureKey
+    epsilon: float = Field(..., ge=0.0, le=10.0)
+    tuple_k: Optional[int] = None
+
+
+class RunRequest(BaseModel):
+    csv_text: str
+    criteria1: list[CriteriaTriple]
+    criteria2: list[CriteriaTriple]
+    measures: list[MeasureRequest]
+    models: list[ModelKey] = []
+    compare_to_truth: bool = False
+
+
+class ExplainRequest(BaseModel):
+    title: str
+    labels: list[str]
+    values: list[float]
+    truth_values: Optional[list[float]] = None
+
+
+app = FastAPI(title="DP Unfairness Demo Backend")
+
+# Allow local Vite dev server + same-origin
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _criteria_to_list(criteria: list[CriteriaTriple]) -> list[list[str]]:
+    out: list[list[str]] = []
+    for t in criteria:
+        if t.c and t.c.strip():
+            out.append([t.a, t.b, t.c])
+        else:
+            out.append([t.a, t.b])
+    return out
+
+
+def _avg_measure_value(total: float, n: int) -> float:
+    return float(total) / float(max(1, n))
+
+
+@app.post("/api/run")
+def run(req: RunRequest):
+    """
+    Contract:
+      Returns JSON:
+        {
+          "measures": [{ "measureKey", "title", "main": {categories, values, trueValues?} }],
+          "models":   [{ "modelKey", "title", "data": {categories, values, trueValues?} }],   # only if req.models not empty
+          "notes":    [string]
+        }
+    """
+    try:
+        # Per your request: NO encode/clean here. Just load the CSV as-is.
+        df = pd.read_csv(io.StringIO(req.csv_text))
+
+        crit1 = _criteria_to_list(req.criteria1)
+        crit2 = _criteria_to_list(req.criteria2)
+
+        notes: list[str] = [
+            f"Rows: {len(df)}",
+            f"Columns: {len(df.columns)}",
+        ]
+
+        measures_out = []
+        for m in req.measures:
+            key = m.key
+            title = (
+                "Mutual Information Proxy (TVD)"
+                if key == "mi_proxy_tvd"
+                else "Repair MaxSAT Proxy"
+                if key == "repair_maxsat"
+                else "Tuple Contribution"
+            )
+
+            if key == "mi_proxy_tvd":
+                algo = ProxyMutualInformationTVD(data=df)
+                v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False)
+                v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False)
+                t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+                t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+
+            elif key == "repair_maxsat":
+                algo = ProxyRepairMaxSat(data=df)
+                v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False, chunk_size=100)
+                v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False, chunk_size=100)
+                t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False, chunk_size=100) if req.compare_to_truth else None
+                t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False, chunk_size=100) if req.compare_to_truth else None
+
+            else:  # tuple_contribution
+                algo = TupleContribution(data=df)
+                k = int(m.tuple_k or 200)
+                v1 = algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False)
+                v2 = algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False)
+                t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+                t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+
+            values = [_avg_measure_value(v1, len(crit1)), _avg_measure_value(v2, len(crit2))]
+            true_values = None
+            if req.compare_to_truth and t1 is not None and t2 is not None:
+                true_values = [_avg_measure_value(t1, len(crit1)), _avg_measure_value(t2, len(crit2))]
+
+            measures_out.append(
+                {
+                    "measureKey": key,
+                    "title": title,
+                    "main": {
+                        "categories": ["Criteria set 1", "Criteria set 2"],
+                        "values": values,
+                        "trueValues": true_values,
+                    },
+                }
+            )
+
+        models_out = []
+        if req.models:
+            models_out = verify_models_for_criteria_sets(
+                df_full=df,
+                criteria_set1=crit1,
+                criteria_set2=crit2,
+                models=list(req.models),
+                compare_to_truth=req.compare_to_truth,
+            )
+
+        return {"measures": measures_out, "models": models_out, "notes": notes}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"{e}\n\n{traceback.format_exc()}")
+
+
+@app.post("/api/explain")
+def explain(req: ExplainRequest):
+    # Lightweight placeholder explanation (you can replace with a real LLM call).
+    if not req.values:
+        return {"explanation": "No values to explain."}
+
+    idx = int(max(range(len(req.values)), key=lambda i: req.values[i]))
+    label = req.labels[idx] if idx < len(req.labels) else f"bar {idx+1}"
+    val = req.values[idx]
+    explanation = (
+        f"The largest bar is for {label} (≈ {val:.3f}). "
+        "This indicates a higher estimated unfairness for that criteria set. "
+        "To make this explanation tuple-specific, plug in your tuple-contribution output and summarize the top-k tuples."
+    )
+    return {"explanation": explanation}

@@ -1,29 +1,26 @@
-export interface Dataset {
-  name: string;
-  file?: File;
-}
+import type { BarGraphData } from "../components/InteractiveGraph";
+import type { MeasureKey } from "../components/LeftPanel";
 
-export interface MeasureConfig {
-  mutualInformation: boolean;
-  repairMaxSAT: boolean;
-  repairChunkSize: number;
-  tupleContribution: boolean;
-  tupleK: number;
-}
+export type MeasureResult = {
+  measureKey: MeasureKey;
+  title: string;
+  main: BarGraphData;
+  verification: BarGraphData; // keep for backward compatibility (can still be used)
+};
 
-export interface Criterion {
-  attributes: string[];
-}
+export type ModelResult = {
+  modelKey: "random_forest" | "neural_network";
+  title: string; // e.g. "Random Forest", "Neural Network"
+  // One graph per enabled measure under this model:
+  measures: Array<{
+    measureKey: MeasureKey;
+    title: string; // e.g. "Mutual Information Proxy (TVD)"
+    data: BarGraphData;
+  }>;
+};
 
-export interface GraphData {
-  labels: string[];
-  values: number[];
-  trueValues?: number[];
-}
-
-export interface ResultsData {
-  criterion1Graph: GraphData;
-  criterion2Graph: GraphData;
-  modelVerificationCriterion1: GraphData;
-  modelVerificationCriterion2: GraphData;
-}
+export type Results = {
+  measures: MeasureResult[];
+  notes: string[];
+  models?: ModelResult[]; // present only if user selected ≥1 model
+};
