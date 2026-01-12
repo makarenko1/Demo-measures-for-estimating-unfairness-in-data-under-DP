@@ -180,3 +180,12 @@ def explain(req: ExplainRequest):
         "To make this explanation tuple-specific, plug in your tuple-contribution output and summarize the top-k tuples."
     )
     return {"explanation": explanation}
+
+
+@app.post("/run")
+def run_compat(req: RunRequest):
+    return run(req)
+
+@app.post("/explain")
+def explain_compat(req: ExplainRequest):
+    return explain(req)

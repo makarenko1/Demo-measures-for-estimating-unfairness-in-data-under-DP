@@ -1,38 +1,35 @@
 export const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8000';
 
 async function postJson(path: string, payload: unknown) {
+  const url = `${API_BASE}${path}`;
+
+  let res: Response;
   try {
-    const res = await fetch(`${API_BASE}${path}`, {
+    res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-
-    if (!res.ok) {
-      const msg = await res.text();
-      alert(msg || 'Backend error');
-      window.location.reload();
-      throw new Error(msg || 'Backend error');
-    }
-
-    return res.json();
   } catch (e: any) {
-    // This typically means the backend isn't reachable or CORS blocked the request.
-    alert(
-      'Failed to fetch from backend.\n\n' +
-        'Make sure the backend is running on http://localhost:8000 and that you started it with:\n' +
-        '  uvicorn backend.app.main:app --reload --port 8000\n\n' +
-        'Then reload this page.'
+    // Backend unreachable / CORS / network error
+    throw new Error(
+      `Failed to reach backend at ${url}. ` +
+      `Make sure it's running: uvicorn backend.main:app --reload --reload-dir backend --port 8000`
     );
-    window.location.reload();
-    throw e;
   }
+
+  if (!res.ok) {
+    const msg = await res.text().catch(() => '');
+    throw new Error(msg || `Backend error ${res.status} ${res.statusText}`);
+  }
+
+  return res.json();
 }
 
 export function apiRun(payload: unknown) {
-  return postJson('/run', payload);
+  return postJson('/api/run', payload);
 }
 
 export function apiExplain(payload: unknown) {
-  return postJson('/explain', payload);
+  return postJson('/api/explain', payload);
 }

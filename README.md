@@ -27,11 +27,10 @@ The code for the paper and the full version of the paper are located in the foll
 To run the demo, first install node.js and npm. After this, run the following commands in the terminal:
 ```bash
 python -m venv .venv
-# Windows:
-.venv\\Scripts\\activate
+source .venv/bin/activate  # for Windows: .venv\Scripts\activate
 pip install -r backend/requirements.txt
-# end Windows block
-uvicorn backend.app.main:app --reload --port 8000
+uvicorn backend.main:app --reload --reload-dir backend --port 8000
+# in a second terminal:
 npm install
 npm i -D @types/react @types/react-dom
 npm i -D @vitejs/plugin-react

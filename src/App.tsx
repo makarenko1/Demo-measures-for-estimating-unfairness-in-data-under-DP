@@ -131,14 +131,24 @@ export default function App() {
     }
   };
 
-  const handleRequestExplanation = async (graphData: BarGraphData, title: string) => {
+  const handleRequestExplanation = async (
+    graphData: BarGraphData,
+    title: string,
+    barIndex: number
+  ) => {
+    const label = graphData.categories?.[barIndex] ?? `bar ${barIndex + 1}`;
+    const value = graphData.values?.[barIndex] ?? 0;
+    const truthValue =
+      showGroundTruth && graphData.trueValues ? graphData.trueValues[barIndex] : undefined;
+
     const res = await apiExplain({
-      title,
-      labels: graphData.categories,
-      values: graphData.values,
-      truth_values: graphData.trueValues ?? null,
+      title: `${title} — ${label}`,
+      labels: [label],
+      values: [value],
+      truth_values: typeof truthValue === 'number' ? [truthValue] : undefined,
     });
-    return String((res as any)?.explanation ?? "No explanation available.");
+
+    return (res as any).explanation as string;
   };
 
   return (
@@ -150,7 +160,7 @@ export default function App() {
               <h1 className="mt-2 text-3xl md:text-4xl font-extrabold tracking-tight text-white">
                 Measures for estimating unfairness under Differential Privacy
               </h1>
-              <p className="mt-2 text-sm text-white max-w-3xl">
+              <p className="mt-2 text-lg text-white/90 max-w-3xl">
                 Estimate and verify unfairness in your dataset.
               </p>
             </div>
@@ -159,7 +169,9 @@ export default function App() {
 
         <main className="px-6 pb-10">
           <div className="mx-auto max-w-7xl grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5">
+            {/* Make the left (Parameters Configuration) section wider */}
+            {/* Wider left panel */}
+            <div className="lg:col-span-8">
               <LeftPanel
                 dataset={dataset}
                 setDataset={setDataset}
@@ -186,70 +198,43 @@ export default function App() {
               />
             </div>
 
-            <div className="lg:col-span-7 space-y-6">
-              {!results ? (
+            <div className="lg:col-span-4 space-y-6">
+	              {!results ? (
+	                <>
+                  <div className="glass-card p-8">
+                    <h2 className="text-2xl font-extrabold text-white">Results</h2>
+                    <p className="mt-1 text-lg text-white/90 w-full" style={{ textAlign: "justify" }}>
+                      Histograms of the added measures and models of the chosen criteria sets.
+                    </p>
+
+                    <div className="divider" />
+
+                    <div className="text-base mt-6 rounded-2xl border border-white/10 bg-white/5 p-6">
+                      <div className="text-lg text-white/70">Getting started</div>
+                      <ol className="mt-3 space-y-2 text-white/60 list-decimal list-inside">
+                        <li>Upload a CSV dataset (drag & drop works).</li>
+                        <li>Add criteria to both sets.</li>
+                        <li>Enable measures and set ε values.</li>
+                        <li>Click Run to generate histograms.</li>
+                      </ol>
+                      <div className="mt-4 text-white/60">
+                        Your results will appear here after you click{" "}
+                        <span className="text-white font-bold">Run</span>.
+                      </div>
+                    </div>
+                  </div>
+                </>
+	              ) : (
                 <div className="glass-card p-8">
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <h2 className="text-2xl font-extrabold text-white">Results</h2>
-                      <p className="mt-1 text-sm text-white">
-                        Histograms of the added measures and models of the chosen criteria sets.
-                      </p>
-                    </div>
-                    <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-semibold text-white whitespace-nowrap">
-                      Hold any graph for 5s for an explanation
-                    </div>
-                  </div>
+                  <h2 className="text-2xl font-extrabold text-white">Results</h2>
+                  <p className="mt-1 text-lg text-white/90 w-full" style={{ textAlign: "justify" }}>
+                    Histograms of the added measures and models of the chosen criteria sets.
+                  </p>
 
-                  <div className="mt-4 h-px bg-white/10" />
+                  <div className="divider" />
 
-                  <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-6">
-                    <div className="text-sm text-white/70">Getting started</div>
-                    <ol className="mt-3 space-y-2 text-sm text-white/60 list-decimal list-inside">
-                      <li>Upload a CSV dataset (drag & drop works).</li>
-                      <li>Add criteria to both sets.</li>
-                      <li>Enable measures and set ε values.</li>
-                      <li>Click Run to generate histograms.</li>
-                    </ol>
-                    <div className="mt-4 text-sm text-white/60">
-                      Your results will appear here after you click{" "}
-                      <span className="text-white font-bold">Run</span>.
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-6">
-                  <div className="glass-card p-6">
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <h2 className="text-2xl font-extrabold text-white">Results</h2>
-                        <p className="mt-1 text-sm text-white">
-                          Histograms of the added measures and models of the chosen criteria sets.
-                        </p>
-                      </div>
-                      <div className="flex flex-col items-end gap-2">
-                        <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-semibold text-white whitespace-nowrap">
-                          Hold any graph for 5s for an explanation
-                        </div>
-                        <div className="pill">
-                          Models: {selectedModelNames.length ? selectedModelNames : "None selected"}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 grid gap-3">
-                      {results.notes.map((n, i) => (
-                        <div
-                          key={i}
-                          className="rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm text-white"
-                        >
-                          {n}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-5">
+                  {/* Measures */}
+                  <div className="mt-6 grid grid-cols-1 gap-5">
                     {results.measures.map((m) => (
                       <InteractiveGraph
                         key={m.measureKey}
@@ -257,17 +242,15 @@ export default function App() {
                         data={m.main}
                         showGroundTruth={compareToTruth}
                         onRequestExplanation={handleRequestExplanation}
+                        interactive={m.measureKey === "repair_maxsat"}
                       />
                     ))}
                   </div>
 
                   {/* Models section: show only if user selected >= 1 model AND backend returned per-model graphs */}
                   {anyModelSelected && results.models && results.models.length > 0 && (
-                    <div className="glass-card p-6">
+                    <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-6">
                       <h3 className="text-xl font-extrabold text-white">Models</h3>
-                      <p className="mt-1 text-sm text-white/60">
-                        Verification histograms per selected model.
-                      </p>
 
                       <div className="mt-5 space-y-6">
                         {results.models.map((modelBlock) => (
@@ -275,9 +258,7 @@ export default function App() {
                             key={modelBlock.modelKey}
                             className="rounded-2xl border border-white/10 bg-white/5 p-5"
                           >
-                            <div className="text-lg font-extrabold text-white">
-                              {modelBlock.title}
-                            </div>
+                            <div className="text-lg font-extrabold text-white">{modelBlock.title}</div>
 
                             <div className="mt-4 space-y-5">
                               {modelBlock.measures.map((mm) => (
@@ -287,6 +268,7 @@ export default function App() {
                                   data={mm.data}
                                   showGroundTruth={compareToTruth}
                                   onRequestExplanation={handleRequestExplanation}
+                                  interactive={mm.measureKey === "repair_maxsat"}
                                 />
                               ))}
                             </div>
@@ -296,7 +278,7 @@ export default function App() {
                     </div>
                   )}
                 </div>
-              )}
+	            )}
             </div>
           </div>
         </main>

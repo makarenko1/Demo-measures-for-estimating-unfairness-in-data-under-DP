@@ -134,7 +134,7 @@ function MeasureRow({
           onChange={(e) => onEnabledChange(e.target.checked)}
           className="mt-1 cool-check"
         />
-        <span className="text-sm font-semibold text-white flex items-center gap-2">
+        <span className="text-base font-semibold text-white flex items-center gap-2">
           {label}
           <Tooltip label={description}>
             <HelpCircle className="w-4 h-4 text-white/45 hover:text-white/80" />
@@ -154,7 +154,7 @@ function EpsilonControl({
 }) {
   return (
     <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
-      <div className="text-sm font-semibold text-white">Privacy budget ε ∈ [0, 10]</div>
+      <div className="text-base font-semibold text-white">Privacy budget ε ∈ [0, 10]</div>
       <input
         type="number"
         min={0}
@@ -246,7 +246,7 @@ export default function LeftPanel({
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-2xl font-extrabold tracking-tight">Parameters Configuration</h2>
-          <p className="mt-1 text-sm text-white">
+          <p className="mt-2 text-lg text-white/90">
             Upload a CSV, define criteria, select measures and model, then run to see the histograms.
           </p>
         </div>
@@ -256,7 +256,7 @@ export default function LeftPanel({
 
       {/* Upload */}
       <div className="space-y-2">
-        <label className="label">Upload Dataset (CSV)</label>
+        <label className="label text-xl font-extrabold text-white">Upload Dataset (CSV)</label>
 
         <div
           className={[
@@ -280,9 +280,9 @@ export default function LeftPanel({
         >
           <div className="flex items-center gap-2 text-white">
             <Upload className="w-5 h-5 text-neon-cyan" />
-            <span className="text-sm font-semibold">Click to upload or drag & drop</span>
+            <span className="text-base font-semibold">Click to upload or drag & drop</span>
           </div>
-          <span className="text-xs text-white/55">CSV only • New upload overwrites previous</span>
+          <span className="text-base text-white/55">CSV only • New upload overwrites previous</span>
           <input
             ref={fileInputRef}
             type="file"
@@ -296,26 +296,26 @@ export default function LeftPanel({
           />
         </div>
 
-        {parseError && <div className="text-sm text-red-300">{parseError}</div>}
+        {parseError && <div className="text-base text-red-300">{parseError}</div>}
 
         {/* File info + stats */}
         {dataset && (
           <div className="mt-3 rounded-2xl border border-white/10 bg-slate-900/5 p-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="text-sm font-semibold text-white">{dataset.file.name}</div>
-                <div className="text-xs text-white/65 mt-1">
+                <div className="text-base font-semibold text-white">{dataset.file.name}</div>
+                <div className="text-base text-white/65 mt-1">
                   {dataset.rowCount} rows • {dataset.columns.length} columns
                 </div>
               </div>
-              <button type="button" onClick={() => setDataset(null)} className="text-xs text-white/70 hover:text-white">
+              <button type="button" onClick={() => setDataset(null)} className="text-base text-white/70 hover:text-white">
                 Remove
               </button>
             </div>
 
             {/* preview */}
             <div className="mt-3">
-              <div className="text-xs font-semibold text-white/80 mb-2">Preview (first rows)</div>
+              <div className="text-base font-semibold text-white/80 mb-2">Preview (first rows)</div>
               <div className="max-h-36 overflow-auto rounded-xl border border-white/10 bg-ink-900/40">
                 <table className="min-w-full text-xs">
                   <thead className="sticky top-0 bg-ink-900/70 backdrop-blur">
@@ -360,8 +360,8 @@ export default function LeftPanel({
         {/* Criteria set 1 */}
         <div>
           <div className="flex items-center justify-between">
-            <label className="label">Criteria set 1</label>
-            <span className="text-[11px] text-white/45">Format: col1 , col2 | col3</span>
+            <label className="label text-xl font-extrabold text-white">Criteria set 1</label>
+            <span className="text-base text-white/45">Format: col1 , col2 | col3</span>
           </div>
 
           <div className="flex items-center gap-2 mt-2">
@@ -470,8 +470,8 @@ export default function LeftPanel({
         {/* Criteria set 2 */}
         <div>
           <div className="flex items-center justify-between">
-            <label className="label">Criteria set 2</label>
-            <span className="text-[11px] text-white/45">Format: col1 , col2 | col3</span>
+            <label className="label text-xl font-extrabold text-white">Criteria set 2</label>
+            <span className="text-base text-white/45">Format: col1 , col2 | col3</span>
           </div>
 
           <div className="flex items-center gap-2 mt-2">
@@ -581,7 +581,7 @@ export default function LeftPanel({
       {/* Measures */}
       <div className="mt-6">
         <h3 className="text-xl font-extrabold text-white">Measure Estimation</h3>
-        <p className="mt-1 text-sm text-white">Choose one or more measures for estimating the unfairness.</p>
+        <p className="mt-1 text-base text-white/90">Choose one or more measures for estimating the unfairness.</p>
 
         <div className="mt-4 space-y-4">
           {/* MI Proxy */}
@@ -633,7 +633,7 @@ export default function LeftPanel({
             {measures.enabled.tuple_contribution && (
               <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-white">k value</span>
+                  <span className="text-base font-semibold text-white">k value</span>
                   <Tooltip label="k is the number of top-contributing tuples used to approximate the measure (higher k uses more tuples, typically reducing variance but increasing computation).">
                     <HelpCircle className="w-4 h-4 text-white/50 hover:text-white" />
                   </Tooltip>
@@ -661,7 +661,7 @@ export default function LeftPanel({
       {/* Models */}
       <div className="mt-6">
         <h3 className="text-xl font-extrabold text-white">Models</h3>
-        <p className="mt-1 text-sm text-white">Optionally, choose models for verifying the unfairness.</p>
+        <p className="mt-1 text-base text-white/90">Optionally, choose models for verifying the unfairness.</p>
 
         <div className="mt-4 space-y-4">
           <div className="flex items-start justify-between gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
@@ -678,8 +678,8 @@ export default function LeftPanel({
                 className="mt-1 cool-check"
               />
               <div>
-                <div className="text-sm font-semibold text-white">Random Forest</div>
-                <div className="text-xs text-white mt-1">Strong baseline, fast training</div>
+                <div className="text-base font-semibold text-white">Random Forest</div>
+                <div className="text-base text-white mt-1">Strong baseline, fast training</div>
               </div>
             </label>
           </div>
@@ -698,8 +698,8 @@ export default function LeftPanel({
                 className="mt-1 cool-check"
               />
               <div>
-                <div className="text-sm font-semibold text-white">Neural Network</div>
-                <div className="text-xs text-white mt-1">Flexible, expressive model</div>
+                <div className="text-base font-semibold text-white">Neural Network</div>
+                <div className="text-base text-white mt-1">Flexible, expressive model</div>
               </div>
             </label>
           </div>
@@ -709,7 +709,7 @@ export default function LeftPanel({
       {/* Admin Mode */}
       <div className="mt-6">
         <h3 className="text-xl font-extrabold text-white">Admin Mode</h3>
-        <p className="mt-1 text-sm text-white">Displays the non-noisy values to compare to ground truth values.</p>
+        <p className="mt-1 text-base text-white">Displays the non-noisy values to compare to ground truth values.</p>
         <div className="mt-4 flex items-start gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
           <input
             type="checkbox"
@@ -718,7 +718,7 @@ export default function LeftPanel({
             onChange={(e) => setCompareToTruth(e.target.checked)}
             className="mt-1 cool-check"
           />
-          <label htmlFor="compareTruth" className="text-sm font-semibold text-white">
+          <label htmlFor="compareTruth" className="text-base font-semibold text-white">
             Activate admin mode
           </label>
         </div>
