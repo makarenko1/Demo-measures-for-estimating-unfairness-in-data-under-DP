@@ -36,6 +36,7 @@ from .measures.proxy_mutual_information_tvd import ProxyMutualInformationTVD
 from .measures.proxy_repair_maxsat import ProxyRepairMaxSat
 from .measures.tuple_contribution import TupleContribution
 from .model_verification import verify_models_for_criteria_sets
+from .openai_integration import analyze_unfair_tuples
 
 # Type aliases for measure and model keys
 MeasureKey = Literal["mi_proxy_tvd", "repair_maxsat", "tuple_contribution"]
@@ -75,10 +76,22 @@ class RunRequest(BaseModel):
 
 
 class ExplainRequest(BaseModel):
+    """
+    Request for explanation of unfairness patterns
+    
+    Can include actual problematic tuples for ChatGPT analysis,
+    or just summary statistics for a simpler explanation
+    """
     title: str
     labels: list[str]
     values: list[float]
     truth_values: Optional[list[float]] = None
+    # Optional: tuples that contribute to unfairness (for ChatGPT analysis)
+    unfair_tuples: Optional[list[dict]] = None
+    # Optional: OpenAI API key for ChatGPT-powered explanations
+    openai_api_key: Optional[str] = None
+    # Optional: human-readable description of the fairness criterion
+    criterion_description: Optional[str] = None
 
 
 app = FastAPI(title="DP Unfairness Demo Backend")
@@ -207,7 +220,34 @@ def run(req: RunRequest):
 
 @app.post("/api/explain")
 def explain(req: ExplainRequest):
-    # Lightweight placeholder explanation (you can replace with a real LLM call).
+    """
+    Generate explanation for unfairness patterns
+    
+    If unfair_tuples and openai_api_key are provided:
+    - Uses ChatGPT to analyze the problematic tuples
+    - Finds patterns and clustering in the data
+    - Returns meaningful insights about what makes these tuples unfair
+    
+    Otherwise:
+    - Returns a simple explanation based on which bar has highest value
+    """
+    # If we have tuples and API key, use ChatGPT for intelligent explanation
+    if req.unfair_tuples and req.openai_api_key:
+        try:
+            criterion_desc = req.criterion_description or "fairness criterion"
+            explanation = analyze_unfair_tuples(
+                tuples=req.unfair_tuples,
+                dataset_shape=(1000, len(req.unfair_tuples[0]) if req.unfair_tuples else 10),  # estimate
+                criteria_description=criterion_desc,
+                api_key=req.openai_api_key,
+                top_n=100  # Analyze top 100 unfair tuples
+            )
+            return {"explanation": explanation}
+        except Exception as e:
+            # Fallback to simple explanation if ChatGPT fails
+            return {"explanation": f"ChatGPT analysis failed: {str(e)}. Please provide OpenAI API key or check connection."}
+    
+    # Fallback: simple explanation based on highest value
     if not req.values:
         return {"explanation": "No values to explain."}
 
@@ -215,9 +255,9 @@ def explain(req: ExplainRequest):
     label = req.labels[idx] if idx < len(req.labels) else f"bar {idx+1}"
     val = req.values[idx]
     explanation = (
-        f"The largest bar is for {label} (≈ {val:.3f}). "
-        "This indicates a higher estimated unfairness for that criteria set. "
-        "To make this explanation tuple-specific, plug in your tuple-contribution output and summarize the top-k tuples."
+        f"The largest unfairness is in {label} (≈ {val:.3f}). "
+        "This indicates higher estimated unfairness for that criteria set. "
+        "Provide unfair_tuples and openai_api_key in the request for ChatGPT-powered analysis."
     )
     return {"explanation": explanation}
 

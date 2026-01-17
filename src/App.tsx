@@ -26,7 +26,7 @@ import LeftPanel, {
   CriteriaTriple,
   ModelConfigState,
 } from "./components/LeftPanel";
-import InteractiveGraph, { BarGraphData } from "./components/InteractiveGraph";
+import { BarGraphData } from "./components/InteractiveGraph";
 import { Results } from "./types";
 import { apiRun, apiExplain } from "./api";
 
@@ -116,6 +116,9 @@ export default function App() {
   // Track which operation is currently running
   const [isRunning, setIsRunning] = useState<"measures" | "models" | false>(false);
 
+  // OpenAI API key for ChatGPT-powered explanations
+  const [openaiApiKey, setOpenaiApiKey] = useState<string>("");
+
   // Memoized derived state: which measures are enabled
   const enabledMeasureKeys = useMemo(() => {
     return (Object.keys(measures.enabled) as MeasureKey[]).filter((k) => measures.enabled[k]);
@@ -126,15 +129,6 @@ export default function App() {
     return Object.entries(models.enabled)
       .filter(([, v]) => v)
       .map(([k]) => k as "random_forest" | "neural_network");
-  }, [models.enabled]);
-
-  const anyModelSelected = useMemo(() => enabledModels.length > 0, [enabledModels]);
-
-  const selectedModelNames = useMemo(() => {
-    return Object.entries(models.enabled)
-      .filter(([, v]) => v)
-      .map(([k]) => (k === "random_forest" ? "Random Forest" : "Neural Network"))
-      .join(", ");
   }, [models.enabled]);
 
   // Check if we can run measures calculation
@@ -253,13 +247,49 @@ export default function App() {
     const truthValue =
       compareToTruth && graphData.trueValues ? graphData.trueValues[barIndex] : undefined;
 
-    // Call explain endpoint with the selected bar data
-    const res = await apiExplain({
+    // Prepare explanation request payload
+    const payload: any = {
       title: `${title} — ${label}`,
       labels: [label],
       values: [value],
       truth_values: typeof truthValue === 'number' ? [truthValue] : undefined,
-    });
+    };
+
+    // If OpenAI API key is available, include it for ChatGPT-powered explanations
+    if (openaiApiKey.trim() && dataset) {
+      payload.openai_api_key = openaiApiKey;
+      
+      // Extract sample data rows from the dataset to pass as example tuples
+      // In a full implementation, this would be actual problematic tuples from the measure calculation
+      // For now, we extract the first 100 rows to represent problematic cases
+      const unfairTuples: Record<string, any>[] = [];
+      if (dataset.previewRows && dataset.previewRows.length > 0) {
+        // Convert preview rows to objects with column names
+        for (let i = 0; i < Math.min(dataset.previewRows.length, 5); i++) {
+          const row: Record<string, any> = {};
+          dataset.columns.forEach((col, idx) => {
+            row[col] = dataset.previewRows[i]?.[idx] ?? '';
+          });
+          unfairTuples.push(row);
+        }
+      }
+      
+      if (unfairTuples.length > 0) {
+        payload.unfair_tuples = unfairTuples;
+      }
+      
+      // Provide criterion description based on the title
+      if (title.includes("TVD") || title.includes("Mutual Information")) {
+        payload.criterion_description = "Protected attributes should not depend on response outcomes";
+      } else if (title.includes("Repair")) {
+        payload.criterion_description = "Response outcome should not depend on protected attributes";
+      } else if (title.includes("Contribution")) {
+        payload.criterion_description = "Individual tuples should not disproportionately influence fairness outcomes";
+      }
+    }
+
+    // Call explain endpoint with the selected bar data
+    const res = await apiExplain(payload);
 
     return (res as any).explanation as string;
   };
@@ -269,14 +299,33 @@ export default function App() {
       <div className="min-h-screen bg-ink-950/70">
         {/* Header section */}
         <header className="px-6 py-6">
-          <div className="mx-auto max-w-7xl flex items-center justify-between gap-4">
-            <div>
-              <h1 className="mt-2 text-3xl md:text-4xl font-extrabold tracking-tight text-white">
-                Measures for estimating unfairness under Differential Privacy
-              </h1>
-              <p className="mt-2 text-lg text-white/90 max-w-3xl">
-                Estimate and verify unfairness in your dataset.
-              </p>
+          <div className="mx-auto max-w-7xl">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h1 className="mt-2 text-3xl md:text-4xl font-extrabold tracking-tight text-white">
+                  Measures for estimating unfairness under Differential Privacy
+                </h1>
+                <p className="mt-2 text-lg text-white/90 max-w-3xl">
+                  Estimate and verify unfairness in your dataset.
+                </p>
+              </div>
+              
+              {/* OpenAI API Key Input */}
+              <div className="flex flex-col gap-2 min-w-[320px]">
+                <label className="text-sm font-semibold text-white/75">
+                  OpenAI API Key (Optional)
+                </label>
+                <input
+                  type="password"
+                  placeholder="sk-..."
+                  value={openaiApiKey}
+                  onChange={(e) => setOpenaiApiKey(e.target.value)}
+                  className="px-3 py-2 rounded-lg bg-white/10 border border-white/20 text-white placeholder:text-white/40 focus:outline-none focus:border-white/50 focus:bg-white/15 transition"
+                />
+                <p className="text-xs text-white/50">
+                  Leave empty to use standard explanations. With key: AI-powered analysis.
+                </p>
+              </div>
             </div>
           </div>
         </header>

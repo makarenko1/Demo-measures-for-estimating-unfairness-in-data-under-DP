@@ -67,12 +67,18 @@ export function apiRun(payload: unknown) {
  * Calls /api/explain endpoint to generate explanation for a histogram bar
  * 
  * Request payload should contain:
- * - title: Histogram title
- * - labels: Array of category labels
- * - values: Array of bar values
+ * - title: Histogram title (required)
+ * - labels: Array of category labels (required)
+ * - values: Array of bar values (required)
  * - truth_values: Optional array of ground truth values (for admin mode)
+ * - unfair_tuples: Optional array of problematic data records (for ChatGPT analysis)
+ * - openai_api_key: Optional OpenAI API key (enables ChatGPT-powered explanations)
+ * - criterion_description: Optional human-readable description of fairness criterion
  * 
- * @param payload - Explanation request
+ * When unfair_tuples and openai_api_key are provided, explanation is generated
+ * by analyzing patterns in the problematic tuples using ChatGPT.
+ * 
+ * @param payload - Explanation request with optional ChatGPT parameters
  * @returns Object with 'explanation' string property
  */
 export function apiExplain(payload: unknown) {
