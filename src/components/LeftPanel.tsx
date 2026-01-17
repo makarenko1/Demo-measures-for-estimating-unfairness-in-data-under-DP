@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Plus, Upload, HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
+import InteractiveGraph, { BarGraphData } from './InteractiveGraph';
 
 export type UploadedDataset = {
   file: File;
@@ -23,6 +24,7 @@ export type ModelKey = 'random_forest' | 'neural_network';
 
 export type ModelConfigState = {
   enabled: Record<ModelKey, boolean>;
+  epsilon: Record<ModelKey, string>; // validated 0..10
 };
 
 function parseCsvLine(line: string): string[] {
@@ -111,7 +113,7 @@ async function parseCsv(file: File): Promise<UploadedDataset> {
 
 function formatCriteriaList(items: CriteriaTriple[]): string {
   if (!items.length) return '';
-  return items.map((t) => `${t.a}, ${t.b} | ${t.c}`).join(' ; ');
+  return items.map((t) => `"${t.a}" depends on "${t.b}", given "${t.c}"`).join(' ; ');
 }
 
 function MeasureRow({
@@ -154,13 +156,17 @@ function EpsilonControl({
 }) {
   return (
     <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
-      <div className="text-base font-semibold text-white">Privacy budget ε ∈ [0, 10]</div>
+      <div className="flex items-center gap-2">
+        <span className="text-base font-semibold text-white">Privacy budget ε</span>
+        <Tooltip label="Privacy budget (ε) is a parameter in differential privacy that controls the trade-off between privacy and accuracy. Smaller ε means stronger privacy protection, larger ε allows more accurate computations.">
+          <HelpCircle className="w-4 h-4 text-white/50 hover:text-white" />
+        </Tooltip>
+      </div>
       <input
         type="number"
         min={0}
-        max={10}
         step={0.1}
-        placeholder="value smaller than 10"
+        placeholder="e.g., 1.0"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60"
@@ -188,9 +194,13 @@ export default function LeftPanel({
   setCompareToTruth,
   models,
   setModels,
-  onRun,
-  canRun,
+  onRunMeasures,
+  onRunModels,
+  canRunMeasures,
+  canRunModels,
   isRunning,
+  results,
+  onRequestExplanation,
 }: {
   dataset: UploadedDataset | null;
   setDataset: (d: UploadedDataset | null) => void;
@@ -204,9 +214,13 @@ export default function LeftPanel({
   setCompareToTruth: (v: boolean) => void;
   models: ModelConfigState;
   setModels: (v: ModelConfigState) => void;
-  onRun: () => void;
-  canRun: boolean;
-  isRunning: boolean;
+  onRunMeasures: () => void;
+  onRunModels: () => void;
+  canRunMeasures: boolean;
+  canRunModels: boolean;
+  isRunning: "measures" | "models" | false;
+  results: { measures: any[]; models?: any[] } | null;
+  onRequestExplanation: (graphData: BarGraphData, title: string, barIndex: number) => Promise<string>;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -308,7 +322,19 @@ export default function LeftPanel({
                   {dataset.rowCount} rows • {dataset.columns.length} columns
                 </div>
               </div>
-              <button type="button" onClick={() => setDataset(null)} className="text-base text-white/70 hover:text-white">
+              <button
+                type="button"
+                onClick={() => {
+                  setDataset(null);
+                  setCriteria1([]);
+                  setCriteria2([]);
+                  setOpenC1(false);
+                  setOpenC2(false);
+                  setC1Draft({ a: '', b: '', c: '' });
+                  setC2Draft({ a: '', b: '', c: '' });
+                }}
+                className="text-base text-white/70 hover:text-white"
+              >
                 Remove
               </button>
             </div>
@@ -361,7 +387,7 @@ export default function LeftPanel({
         <div>
           <div className="flex items-center justify-between">
             <label className="label text-xl font-extrabold text-white">Criteria set 1</label>
-            <span className="text-base text-white/45">Format: col1 , col2 | col3</span>
+            <span className="text-base text-white/45">Format: "col1" depends on "col2", given "col3"</span>
           </div>
 
           <div className="flex items-center gap-2 mt-2">
@@ -451,7 +477,7 @@ export default function LeftPanel({
                 <div className="mt-3 flex flex-wrap gap-2">
                   {criteria1.map((t, idx) => (
                     <span key={idx} className="pill">
-                      {t.a}, {t.b} | {t.c}
+                      "{t.a}" depends on "{t.b}", given "{t.c}"
                       <button
                         type="button"
                         className="ml-1 text-white/60 hover:text-white"
@@ -471,7 +497,7 @@ export default function LeftPanel({
         <div>
           <div className="flex items-center justify-between">
             <label className="label text-xl font-extrabold text-white">Criteria set 2</label>
-            <span className="text-base text-white/45">Format: col1 , col2 | col3</span>
+            <span className="text-base text-white/45">Format: "col1" depends on "col2", given "col3"</span>
           </div>
 
           <div className="flex items-center gap-2 mt-2">
@@ -561,7 +587,7 @@ export default function LeftPanel({
                 <div className="mt-3 flex flex-wrap gap-2">
                   {criteria2.map((t, idx) => (
                     <span key={idx} className="pill">
-                      {t.a}, {t.b} | {t.c}
+                      "{t.a}" depends on "{t.b}", given "{t.c}"
                       <button
                         type="button"
                         className="ml-1 text-white/60 hover:text-white"
@@ -578,6 +604,24 @@ export default function LeftPanel({
         </div>
       </div>
 
+      {/* Admin Mode */}
+      <div className="mt-6">
+        <h3 className="text-xl font-extrabold text-white">Admin Mode</h3>
+        <p className="mt-1 text-base text-white">Displays the non-noisy values to compare to ground truth values.</p>
+        <div className="mt-4 flex items-start gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+          <input
+            type="checkbox"
+            id="compareTruth"
+            checked={compareToTruth}
+            onChange={(e) => setCompareToTruth(e.target.checked)}
+            className="mt-1 cool-check"
+          />
+          <label htmlFor="compareTruth" className="text-base font-semibold text-white">
+            Activate admin mode
+          </label>
+        </div>
+      </div>
+
       {/* Measures */}
       <div className="mt-6">
         <h3 className="text-xl font-extrabold text-white">Measure Estimation</h3>
@@ -587,7 +631,7 @@ export default function LeftPanel({
           {/* MI Proxy */}
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
-              label="Mutual Information Proxy (TVD)"
+              label="TVD-based Unfairness"
               description="Estimates dependence between protected attribute and outcome via a proxy mutual information measure, using TVD-based formulation."
               enabled={measures.enabled.mi_proxy_tvd}
               onEnabledChange={(v) => setMeasures({ ...measures, enabled: { ...measures.enabled, mi_proxy_tvd: v } })}
@@ -603,7 +647,7 @@ export default function LeftPanel({
           {/* Repair MaxSAT */}
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
-              label="Repair MaxSAT Proxy"
+              label="Repair-based Unfairness"
               description="Approximates unfairness via data repair formulated as a MaxSAT optimization problem (proxy repair)."
               enabled={measures.enabled.repair_maxsat}
               onEnabledChange={(v) => setMeasures({ ...measures, enabled: { ...measures.enabled, repair_maxsat: v } })}
@@ -619,7 +663,7 @@ export default function LeftPanel({
           {/* Tuple Contribution */}
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
-              label="Tuple Contribution"
+              label="Contribution-based Unfairness"
               description="Ranks tuples by their contribution to unfairness and estimates the measure from the top-k influential tuples."
               enabled={measures.enabled.tuple_contribution}
               onEnabledChange={(v) =>
@@ -658,90 +702,148 @@ export default function LeftPanel({
         </div>
       </div>
 
+      {/* Run Measures button */}
+      <div className="mt-6">
+        <button
+          type="button"
+          className="btn-run w-full"
+          disabled={!canRunMeasures || isRunning !== false}
+          onClick={onRunMeasures}
+          title={!canRunMeasures ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
+        >
+          <PlayIcon spinning={isRunning === "measures"} />
+          {isRunning === "measures" ? 'Running Measures…' : 'Run Measures'}
+        </button>
+        {!canRunMeasures && (
+          <p className="mt-2 text-xs text-white/55">
+            Tip: upload a CSV, add at least one criterion to each set, and enable at least one measure.
+          </p>
+        )}
+      </div>
+
+      {/* Measures Results */}
+      {results && results.measures.length > 0 && (
+        <div className="mt-6">
+          <h3 className="text-xl font-extrabold text-white">Results</h3>
+          <p className="mt-1 text-base text-white/90">Histograms of the measures for the chosen criteria sets.</p>
+
+          <div className="mt-4 grid grid-cols-1 gap-5">
+            {results.measures.map((m) => (
+              <InteractiveGraph
+                key={m.measureKey}
+                title={m.title}
+                data={m.main}
+                showGroundTruth={compareToTruth}
+                onRequestExplanation={onRequestExplanation}
+                interactive={m.measureKey === "repair_maxsat"}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Models */}
       <div className="mt-6">
         <h3 className="text-xl font-extrabold text-white">Models</h3>
         <p className="mt-1 text-base text-white/90">Optionally, choose models for verifying the unfairness.</p>
 
         <div className="mt-4 space-y-4">
-          <div className="flex items-start justify-between gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
-            <label className="flex items-start gap-3">
-              <input
-                type="checkbox"
-                checked={models.enabled.random_forest}
-                onChange={(e) =>
-                  setModels({
-                    ...models,
-                    enabled: { ...models.enabled, random_forest: e.target.checked },
-                  })
-                }
-                className="mt-1 cool-check"
+          {/* Random Forest */}
+          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+            <MeasureRow
+              label="Random Forest"
+              description="Strong baseline, fast training"
+              enabled={models.enabled.random_forest}
+              onEnabledChange={(v) =>
+                setModels({
+                  ...models,
+                  enabled: { ...models.enabled, random_forest: v },
+                })
+              }
+            />
+            {models.enabled.random_forest && (
+              <EpsilonControl
+                value={models.epsilon.random_forest}
+                onChange={(v) => setModels({ ...models, epsilon: { ...models.epsilon, random_forest: v } })}
               />
-              <div>
-                <div className="text-base font-semibold text-white">Random Forest</div>
-                <div className="text-base text-white mt-1">Strong baseline, fast training</div>
-              </div>
-            </label>
+            )}
           </div>
 
-          <div className="flex items-start justify-between gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
-            <label className="flex items-start gap-3">
-              <input
-                type="checkbox"
-                checked={models.enabled.neural_network}
-                onChange={(e) =>
-                  setModels({
-                    ...models,
-                    enabled: { ...models.enabled, neural_network: e.target.checked },
-                  })
-                }
-                className="mt-1 cool-check"
+          {/* Neural Network */}
+          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+            <MeasureRow
+              label="Neural Network"
+              description="Flexible, expressive model"
+              enabled={models.enabled.neural_network}
+              onEnabledChange={(v) =>
+                setModels({
+                  ...models,
+                  enabled: { ...models.enabled, neural_network: v },
+                })
+              }
+            />
+            {models.enabled.neural_network && (
+              <EpsilonControl
+                value={models.epsilon.neural_network}
+                onChange={(v) => setModels({ ...models, epsilon: { ...models.epsilon, neural_network: v } })}
               />
-              <div>
-                <div className="text-base font-semibold text-white">Neural Network</div>
-                <div className="text-base text-white mt-1">Flexible, expressive model</div>
-              </div>
-            </label>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Admin Mode */}
+      {/* Run Models button */}
       <div className="mt-6">
-        <h3 className="text-xl font-extrabold text-white">Admin Mode</h3>
-        <p className="mt-1 text-base text-white">Displays the non-noisy values to compare to ground truth values.</p>
-        <div className="mt-4 flex items-start gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
-          <input
-            type="checkbox"
-            id="compareTruth"
-            checked={compareToTruth}
-            onChange={(e) => setCompareToTruth(e.target.checked)}
-            className="mt-1 cool-check"
-          />
-          <label htmlFor="compareTruth" className="text-base font-semibold text-white">
-            Activate admin mode
-          </label>
-        </div>
-      </div>
-
-      {/* Run button */}
-      <div className="mt-8">
         <button
           type="button"
           className="btn-run w-full"
-          disabled={!canRun || isRunning}
-          onClick={onRun}
-          title={!canRun ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
+          disabled={!canRunModels || isRunning !== false}
+          onClick={onRunModels}
+          title={!canRunModels ? 'Upload dataset, add criteria, and enable at least one model' : undefined}
         >
-          <PlayIcon spinning={isRunning} />
-          {isRunning ? 'Running…' : 'Run'}
+          <PlayIcon spinning={isRunning === "models"} />
+          {isRunning === "models" ? 'Running Models…' : 'Run Models'}
         </button>
-        {!canRun && (
+        {!canRunModels && (
           <p className="mt-2 text-xs text-white/55">
-            Tip: upload a CSV, add at least one criterion to each set, and enable at least one measure.
+            Tip: upload a CSV, add at least one criterion to each set, and enable at least one model.
           </p>
         )}
       </div>
+
+      {/* Models Results */}
+      {results && results.models && results.models.length > 0 && (
+        <div className="mt-6">
+          <h3 className="text-xl font-extrabold text-white">Results</h3>
+          <p className="mt-1 text-base text-white/90">Histograms of the models for the chosen criteria sets.</p>
+
+          <div className="mt-4 rounded-2xl border border-white/10 bg-white/5 p-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {results.models.map((modelBlock) => (
+                <div
+                  key={modelBlock.modelKey}
+                  className="rounded-2xl border border-white/10 bg-white/5 p-5"
+                >
+                  <div className="text-lg font-extrabold text-white">{modelBlock.title}</div>
+
+                  <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {modelBlock.measures.map((mm: { measureKey: string; title: string; data: BarGraphData; }) => (
+                      <InteractiveGraph
+                        key={`${modelBlock.modelKey}-${mm.measureKey}`}
+                        title={mm.title}
+                        data={mm.data}
+                        showGroundTruth={compareToTruth}
+                        onRequestExplanation={onRequestExplanation}
+                        interactive={mm.measureKey === "repair_maxsat"}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

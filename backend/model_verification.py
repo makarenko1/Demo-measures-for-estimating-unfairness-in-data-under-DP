@@ -102,13 +102,13 @@ def verify_models_for_criteria_sets(
 
         # If not admin, add tiny noise so it doesn't look identical run-to-run
         if compare_to_truth:
-            values = [truth1, truth2]
-            true_values = [truth1, truth2]
+            values = [max(0.0, truth1), max(0.0, truth2)]
+            true_values = [max(0.0, truth1), max(0.0, truth2)]
         else:
             rng = np.random.default_rng(0)
             values = [
-                float(np.clip(truth1 + rng.normal(0, 0.02), 0.0, 1.0)),
-                float(np.clip(truth2 + rng.normal(0, 0.02), 0.0, 1.0)),
+                float(np.clip(max(0.0, truth1) + rng.normal(0, 0.02), 0.0, 1.0)),
+                float(np.clip(max(0.0, truth2) + rng.normal(0, 0.02), 0.0, 1.0)),
             ]
             true_values = None
 

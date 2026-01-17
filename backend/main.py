@@ -76,6 +76,11 @@ def _avg_measure_value(total: float, n: int) -> float:
     return float(total) / float(max(1, n))
 
 
+def _truncate_negative(value: float) -> float:
+    """Truncate negative values to 0."""
+    return max(0.0, value)
+
+
 @app.post("/api/run")
 def run(req: RunRequest):
     """
@@ -132,10 +137,10 @@ def run(req: RunRequest):
                 t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
                 t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
 
-            values = [_avg_measure_value(v1, len(crit1)), _avg_measure_value(v2, len(crit2))]
+            values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
             true_values = None
             if req.compare_to_truth and t1 is not None and t2 is not None:
-                true_values = [_avg_measure_value(t1, len(crit1)), _avg_measure_value(t2, len(crit2))]
+                true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
 
             measures_out.append(
                 {

@@ -1,5 +1,6 @@
 import time
 from itertools import combinations
+from typing import Callable, Optional
 
 import numpy as np
 import pandas as pd
@@ -37,6 +38,7 @@ class ProxyRepairMaxSat:
         encode_and_clean=False,
         chunk_size: int | None = 100,
         soft_clauses_percentage: float = 1.0,
+        on_chunk_complete: Optional[Callable[[float], None]] = None,
     ):
         """
         Computes the proxy repair measure using a MaxSAT solver.
@@ -60,6 +62,9 @@ class ProxyRepairMaxSat:
             Fraction of soft clauses to add to the solver.
             1.0 = use all soft clauses (original behavior),
             0.5 = use ~50% of soft clauses (randomly sampled).
+        on_chunk_complete : Callable[[float], None] or None
+            Optional callback called after each chunk is processed,
+            passing the running total repair value.
 
         Returns
         -------
@@ -98,6 +103,8 @@ class ProxyRepairMaxSat:
                     df, cols, admissible_col, soft_clauses_percentage
                 )
                 total_repair += chunk_repair
+                if on_chunk_complete:
+                    on_chunk_complete(total_repair)
             else:
                 # Multiple chunks
                 for start in range(0, n_rows, chunk_size):
@@ -109,6 +116,8 @@ class ProxyRepairMaxSat:
                         df_chunk, cols, admissible_col, soft_clauses_percentage
                     )
                     total_repair += chunk_repair
+                    if on_chunk_complete:
+                        on_chunk_complete(total_repair)
 
         if epsilon is not None:
             sensitivity = 2 * len(fairness_criteria)

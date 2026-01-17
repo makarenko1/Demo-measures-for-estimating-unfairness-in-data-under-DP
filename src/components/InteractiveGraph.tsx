@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
 
@@ -7,8 +7,6 @@ export interface BarGraphData {
   values: number[];
   trueValues?: number[];
 }
-
-const HOLD_MS = 5000;
 
 export default function InteractiveGraph({
   title,
@@ -23,66 +21,27 @@ export default function InteractiveGraph({
   onRequestExplanation: (data: BarGraphData, title: string, barIndex: number) => Promise<string>;
   interactive?: boolean;
 }) {
+  const showLegend = showGroundTruth;
   const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null);
   const [cursor, setCursor] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-
-  const [holdProgress, setHoldProgress] = useState(0); // 0..1
-  const holdStartRef = useRef<number | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const holdingIndexRef = useRef<number | null>(null);
 
   const [showExplanation, setShowExplanation] = useState(false);
   const [explanationText, setExplanationText] = useState('');
   const [isLoadingExplanation, setIsLoadingExplanation] = useState(false);
 
-  const cancelHold = () => {
-    holdStartRef.current = null;
-    holdingIndexRef.current = null;
-    setHoldProgress(0);
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+  const triggerExplanation = async (barIndex: number) => {
+    setIsLoadingExplanation(true);
+    setShowExplanation(true);
+    setExplanationText('');
+    try {
+      const text = await onRequestExplanation(data, title, barIndex);
+      setExplanationText(text);
+    } catch {
+      setExplanationText('Sorry — could not generate an explanation right now.');
+    } finally {
+      setIsLoadingExplanation(false);
     }
   };
-
-  const startHold = (barIndex: number) => {
-    if (!interactive) return;
-    cancelHold();
-    holdingIndexRef.current = barIndex;
-    holdStartRef.current = performance.now();
-
-    const tick = (now: number) => {
-      if (holdStartRef.current === null) return;
-      const elapsed = now - holdStartRef.current;
-      const p = Math.min(1, elapsed / HOLD_MS);
-      setHoldProgress(p);
-
-      if (p >= 1) {
-        // Trigger explanation for this bar
-        cancelHold();
-        void (async () => {
-          setIsLoadingExplanation(true);
-          setShowExplanation(true);
-          setExplanationText('');
-          try {
-            const text = await onRequestExplanation(data, title, barIndex);
-            setExplanationText(text);
-          } catch {
-            setExplanationText('Sorry — could not generate an explanation right now.');
-          } finally {
-            setIsLoadingExplanation(false);
-          }
-        })();
-        return;
-      }
-
-      rafRef.current = requestAnimationFrame(tick);
-    };
-
-    rafRef.current = requestAnimationFrame(tick);
-  };
-
-  useEffect(() => () => cancelHold(), []);
 
   const maxVal = Math.max(1e-9, ...data.values, ...(data.trueValues ?? []));
   const chartHeight = 150; // px
@@ -108,33 +67,20 @@ export default function InteractiveGraph({
         onMouseMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
         onPointerMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
       >
-        {/* Hover hint near cursor (only while hovering a bar, not while holding) */}
-        {interactive &&
-          hoveredBarIndex !== null &&
-          holdProgress === 0 &&
-          !showExplanation && (
+        {/* Hover hint near cursor (for all histograms) */}
+        {hoveredBarIndex !== null && !showExplanation && (
             <div
-              className="fixed z-50 pointer-events-none rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm"
-              style={{ left: cursor.x + 12, top: cursor.y + 12 }}
+              className="fixed z-50 pointer-events-none rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-sm text-white/90 shadow-glowSm whitespace-nowrap"
+              style={{
+                left: `${cursor.x + 12}px`,
+                top: `${cursor.y + 12}px`,
+              }}
             >
-              Hold for 5 seconds for explanation
+              {interactive
+                ? 'Left click for explanation'
+                : `${data.categories[hoveredBarIndex]}: ${data.values[hoveredBarIndex]?.toFixed(3) ?? '0.000'}`}
             </div>
           )}
-
-        {/* Hold loader stripe near cursor */}
-        {interactive && holdProgress > 0 && (
-          <div
-            className="fixed z-50 pointer-events-none"
-            style={{ left: cursor.x + 12, top: cursor.y + 12 }}
-          >
-            <div className="h-2 w-28 rounded-full bg-white/15 overflow-hidden border border-white/15">
-              <div
-                className="h-full bg-white/60"
-                style={{ width: `${Math.round(holdProgress * 100)}%` }}
-              />
-            </div>
-          </div>
-        )}
 
         {data.categories.map((cat, i) => {
           const v = data.values[i] ?? 0;
@@ -149,7 +95,7 @@ export default function InteractiveGraph({
 
           // Muted colors
           const fillClass = i === 0 ? 'bg-sky-400/70' : 'bg-pink-400/70';
-          const truthClass = i === 0 ? 'bg-sky-200/25' : 'bg-pink-200/25';
+          const truthClass = i === 0 ? 'bg-sky-600/70' : 'bg-pink-600/70';
 
           return (
             <div key={i} className="flex flex-col items-center">
@@ -165,47 +111,47 @@ export default function InteractiveGraph({
                   {v.toFixed(3)}
                 </div>
 
-                {/* Ground truth (behind) */}
-                {hTruth !== null && (
-                  <div
-                    className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-[72%] rounded-t-xl ${truthClass}`}
-                    style={{ height: `${hTruth}px` }}
-                  />
-                )}
+                <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-[72%] flex items-end justify-center gap-2">
+                  {/* Ground truth bar (left, darker) */}
+                  {hTruth !== null && (
+                    <div
+                      className={`flex-1 rounded-t-xl ${truthClass}`}
+                      style={{ height: `${hTruth}px` }}
+                    />
+                  )}
 
-                {/* Estimated bar (interactive target) */}
-                <div
-                  className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-[72%] rounded-t-xl ${fillClass}`}
-                  style={{ height: `${h}px` }}
-                  onPointerEnter={() => {
-                    setHoveredBarIndex(i);
-                  }}
-                  onPointerLeave={() => {
-                    setHoveredBarIndex((prev) => (prev === i ? null : prev));
-                    cancelHold();
-                  }}
-                  onPointerMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
-                  onMouseEnter={() => setHoveredBarIndex(i)}
-                  onMouseLeave={() => {
-                    setHoveredBarIndex((prev) => (prev === i ? null : prev));
-                    cancelHold();
-                  }}
-                  onMouseMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
-                  onPointerDown={(e) => {
-                    if (!interactive) return;
-                    // only left button
-                    if ((e as any).button !== undefined && (e as any).button !== 0) return;
-                    startHold(i);
-                  }}
-                  onPointerUp={() => cancelHold()}
-                  onPointerCancel={() => cancelHold()}
-                  onMouseDown={(e) => {
-                    if (!interactive) return;
-                    if (e.button !== 0) return;
-                    startHold(i);
-                  }}
-                  onMouseUp={() => cancelHold()}
-                />
+                  {/* Estimated bar (right) */}
+                  <div
+                    className={`flex-1 rounded-t-xl cursor-pointer transition-opacity hover:opacity-80 ${fillClass}`}
+                    style={{ height: `${h}px` }}
+                    onPointerEnter={() => {
+                      setHoveredBarIndex(i);
+                    }}
+                    onPointerLeave={() => {
+                      setHoveredBarIndex((prev) => (prev === i ? null : prev));
+                    }}
+                    onPointerMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
+                    onMouseEnter={() => setHoveredBarIndex(i)}
+                    onMouseLeave={() => {
+                      setHoveredBarIndex((prev) => (prev === i ? null : prev));
+                    }}
+                    onMouseMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
+                    onPointerDown={(e) => {
+                      if (!interactive) return;
+                      // only left button
+                      if ((e as any).button !== undefined && (e as any).button !== 0) return;
+                      void triggerExplanation(i);
+                    }}
+                    onPointerUp={() => {}}
+                    onPointerCancel={() => {}}
+                    onMouseDown={(e) => {
+                      if (!interactive) return;
+                      if (e.button !== 0) return;
+                      void triggerExplanation(i);
+                    }}
+                    onMouseUp={() => {}}
+                  />
+                </div>
               </div>
 
               {/* Category label below the bar */}
@@ -216,6 +162,28 @@ export default function InteractiveGraph({
           );
         })}
       </div>
+
+      {/* Legend - shown when admin mode is enabled */}
+      {showLegend && (
+        <div className="mt-6 flex items-center justify-center gap-8">
+          <div className="flex items-center gap-2">
+            <div className="w-6 h-6 rounded bg-sky-600/70" />
+            <span className="text-sm text-white/85">Ground Truth (Sky)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="w-6 h-6 rounded bg-sky-400/70" />
+            <span className="text-sm text-white/85">Noisy Value (Sky)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="w-6 h-6 rounded bg-pink-600/70" />
+            <span className="text-sm text-white/85">Ground Truth (Pink)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="w-6 h-6 rounded bg-pink-400/70" />
+            <span className="text-sm text-white/85">Noisy Value (Pink)</span>
+          </div>
+        </div>
+      )}
 
       {/* Explanation modal */}
       {showExplanation && (

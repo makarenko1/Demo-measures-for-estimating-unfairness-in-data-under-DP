@@ -1,3 +1,23 @@
+/**
+ * App.tsx - Main Application Component
+ * 
+ * This is the root component that orchestrates the entire application.
+ * It manages global state for:
+ * - Dataset upload and configuration
+ * - Fairness criteria definition (two sets for comparison)
+ * - Measure configuration (TVD-based, Repair-based, Contribution-based)
+ * - Model verification configuration (Random Forest, Neural Network)
+ * - Admin mode toggle (show ground truth values)
+ * - Calculation results and running state
+ * 
+ * Responsibilities:
+ * 1. Manage all application state
+ * 2. Validate user inputs (epsilon values, criteria, etc.)
+ * 3. Orchestrate API calls to backend
+ * 4. Pass state and callbacks to child components
+ * 5. Handle explanation requests from histograms
+ */
+
 import { useMemo, useState } from "react";
 import LeftPanel, {
   MeasureKey,
@@ -10,60 +30,98 @@ import InteractiveGraph, { BarGraphData } from "./components/InteractiveGraph";
 import { Results } from "./types";
 import { apiRun, apiExplain } from "./api";
 
+/**
+ * Maps measure keys to user-friendly display titles
+ * @param k - Measure key
+ * @returns User-friendly title for the measure
+ */
 function makeMeasureTitle(k: MeasureKey): string {
   switch (k) {
     case "mi_proxy_tvd":
-      return "Mutual Information Proxy (TVD)";
+      return "TVD-based Unfairness";
     case "repair_maxsat":
-      return "Repair MaxSAT Proxy";
+      return "Repair-based Unfairness";
     case "tuple_contribution":
-      return "Tuple Contribution";
+      return "Contribution-based Unfairness";
   }
 }
 
+/**
+ * Validates epsilon (privacy budget) input
+ * Ensures value is a positive number required for differential privacy
+ * 
+ * @param label - Field label for error messages
+ * @param raw - Raw string input from user
+ * @returns Parsed epsilon value as number
+ * @throws Error if validation fails
+ */
 function validateEpsilon(label: string, raw: string): number {
   if (raw.trim().length === 0) {
-    throw new Error(`${label}: ε is required (0..10).`);
+    throw new Error(`${label}: ε is required (must be a positive number).`);
   }
   const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0 || n > 10) {
-    throw new Error(`${label}: ε must be a number between 0 and 10.`);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`${label}: ε must be a positive number.`);
   }
   return n;
 }
 
+/**
+ * Main application component
+ * 
+ * State managed:
+ * - dataset: Uploaded CSV file and its metadata
+ * - criteria1, criteria2: Two sets of fairness criteria for comparison
+ * - compareToTruth: Admin mode toggle (show ground truth values)
+ * - measures: Configuration for unfairness measures
+ * - models: Configuration for model verification
+ * - results: Calculation results from backend
+ * - isRunning: Current running operation ("measures", "models", or false)
+ */
 export default function App() {
+  // Dataset state
   const [dataset, setDataset] = useState<UploadedDataset | null>(null);
+  
+  // Fairness criteria (two sets for comparison)
   const [criteria1, setCriteria1] = useState<CriteriaTriple[]>([]);
   const [criteria2, setCriteria2] = useState<CriteriaTriple[]>([]);
 
+  // Admin mode: when enabled, shows both noisy (with DP) and true (without DP) values
   const [compareToTruth, setCompareToTruth] = useState(false);
 
+  // Model configuration: which models to verify and their privacy budgets
   const [models, setModels] = useState<ModelConfigState>({
     enabled: { random_forest: true, neural_network: true },
+    epsilon: { random_forest: "1.0", neural_network: "1.0" },
   });
 
+  // Measure configuration: which measures to calculate and their parameters
   const [measures, setMeasures] = useState<MeasureConfigState>({
     enabled: {
-      mi_proxy_tvd: true,
-      repair_maxsat: true,
-      tuple_contribution: true,
+      mi_proxy_tvd: true,              // TVD-based unfairness measure
+      repair_maxsat: true,             // Repair-based unfairness measure (interactive)
+      tuple_contribution: true,        // Contribution-based unfairness measure
     },
     epsilon: {
       mi_proxy_tvd: "1.0",
       repair_maxsat: "1.0",
       tuple_contribution: "1.0",
     },
-    tupleK: 200,
+    tupleK: 200,                       // Number of top tuples for contribution measure
   });
 
+  // Results from backend calculations
   const [results, setResults] = useState<Results | null>(null);
-  const [isRunning, setIsRunning] = useState(false);
+  
+  // Track which operation is currently running
+  const [isRunning, setIsRunning] = useState<"measures" | "models" | false>(false);
 
+  // Memoized derived state: which measures are enabled
   const enabledMeasureKeys = useMemo(() => {
     return (Object.keys(measures.enabled) as MeasureKey[]).filter((k) => measures.enabled[k]);
   }, [measures.enabled]);
 
+  // Memoized derived state: which models are enabled
   const enabledModels = useMemo(() => {
     return Object.entries(models.enabled)
       .filter(([, v]) => v)
@@ -79,10 +137,21 @@ export default function App() {
       .join(", ");
   }, [models.enabled]);
 
-  const canRun =
+  // Check if we can run measures calculation
+  const canRunMeasures =
     !!dataset && criteria1.length > 0 && criteria2.length > 0 && enabledMeasureKeys.length > 0;
 
-  const handleRun = async () => {
+  // Check if we can run model verification
+  const canRunModels =
+    !!dataset && criteria1.length > 0 && criteria2.length > 0 && enabledModels.length > 0;
+
+  /**
+   * Handles "Run Measures" button click
+   * - Validates all inputs
+   * - Calls /api/run endpoint with measure configuration
+   * - Updates results on success
+   */
+  const handleRunMeasures = async () => {
     if (isRunning) return;
 
     if (!dataset) throw new Error("Please upload a CSV dataset first.");
@@ -107,7 +176,7 @@ export default function App() {
       throw new Error("k value must be at least 1.");
     }
 
-    setIsRunning(true);
+    setIsRunning("measures");
     try {
       const csv_text = await dataset.file.text();
 
@@ -116,7 +185,7 @@ export default function App() {
         criteria1,
         criteria2,
         compare_to_truth: compareToTruth,
-        models: enabledModels, // optional: can be []
+        models: [], // no models for measures-only run
         measures: enabledMeasureKeys.map((k) => ({
           key: k,
           epsilon: eps[k],
@@ -131,6 +200,49 @@ export default function App() {
     }
   };
 
+  const handleRunModels = async () => {
+    if (isRunning) return;
+
+    if (!dataset) throw new Error("Please upload a CSV dataset first.");
+    if (criteria1.length === 0 || criteria2.length === 0)
+      throw new Error("Please add at least one criterion to each set.");
+    if (enabledModels.length === 0) throw new Error("Please enable at least one model.");
+
+    // Validate epsilon for each enabled model
+    const modelEps: Record<string, number> = {};
+    for (const modelKey of enabledModels) {
+      modelEps[modelKey] = validateEpsilon(
+        modelKey === "random_forest" ? "Random Forest" : "Neural Network",
+        models.epsilon[modelKey]
+      );
+    }
+
+    setIsRunning("models");
+    try {
+      const csv_text = await dataset.file.text();
+
+      // Build API request with model configuration only
+      const payload = {
+        csv_text,
+        criteria1,
+        criteria2,
+        compare_to_truth: compareToTruth,
+        models: enabledModels,
+        measures: [], // no measures for models-only run
+      };
+
+      const data = (await apiRun(payload)) as Results;
+      setResults(data);
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  /**
+   * Handles explanation requests when user clicks on a histogram bar
+   * - Calls /api/explain endpoint with bar data
+   * - Returns explanation text for the modal
+   */
   const handleRequestExplanation = async (
     graphData: BarGraphData,
     title: string,
@@ -139,8 +251,9 @@ export default function App() {
     const label = graphData.categories?.[barIndex] ?? `bar ${barIndex + 1}`;
     const value = graphData.values?.[barIndex] ?? 0;
     const truthValue =
-      showGroundTruth && graphData.trueValues ? graphData.trueValues[barIndex] : undefined;
+      compareToTruth && graphData.trueValues ? graphData.trueValues[barIndex] : undefined;
 
+    // Call explain endpoint with the selected bar data
     const res = await apiExplain({
       title: `${title} — ${label}`,
       labels: [label],
@@ -154,6 +267,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-aurora">
       <div className="min-h-screen bg-ink-950/70">
+        {/* Header section */}
         <header className="px-6 py-6">
           <div className="mx-auto max-w-7xl flex items-center justify-between gap-4">
             <div>
@@ -167,11 +281,11 @@ export default function App() {
           </div>
         </header>
 
+        {/* Main content */}
         <main className="px-6 pb-10">
-          <div className="mx-auto max-w-7xl grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Make the left (Parameters Configuration) section wider */}
-            {/* Wider left panel */}
-            <div className="lg:col-span-8">
+          <div className="mx-auto max-w-7xl">
+            <div>
+              {/* Left panel contains all configuration UI and results display */}
               <LeftPanel
                 dataset={dataset}
                 setDataset={setDataset}
@@ -185,100 +299,28 @@ export default function App() {
                 setCompareToTruth={setCompareToTruth}
                 models={models}
                 setModels={setModels}
-                canRun={canRun}
+                canRunMeasures={canRunMeasures}
+                canRunModels={canRunModels}
                 isRunning={isRunning}
-                onRun={async () => {
+                results={results}
+                onRunMeasures={async () => {
                   try {
-                    await handleRun();
+                    await handleRunMeasures();
                   } catch (e: any) {
                     alert(e?.message ?? "Run failed");
                     setIsRunning(false);
                   }
                 }}
+                onRunModels={async () => {
+                  try {
+                    await handleRunModels();
+                  } catch (e: any) {
+                    alert(e?.message ?? "Run failed");
+                    setIsRunning(false);
+                  }
+                }}
+                onRequestExplanation={handleRequestExplanation}
               />
-            </div>
-
-            <div className="lg:col-span-4 space-y-6">
-	              {!results ? (
-	                <>
-                  <div className="glass-card p-8">
-                    <h2 className="text-2xl font-extrabold text-white">Results</h2>
-                    <p className="mt-1 text-lg text-white/90 w-full" style={{ textAlign: "justify" }}>
-                      Histograms of the added measures and models of the chosen criteria sets.
-                    </p>
-
-                    <div className="divider" />
-
-                    <div className="text-base mt-6 rounded-2xl border border-white/10 bg-white/5 p-6">
-                      <div className="text-lg text-white/70">Getting started</div>
-                      <ol className="mt-3 space-y-2 text-white/60 list-decimal list-inside">
-                        <li>Upload a CSV dataset (drag & drop works).</li>
-                        <li>Add criteria to both sets.</li>
-                        <li>Enable measures and set ε values.</li>
-                        <li>Click Run to generate histograms.</li>
-                      </ol>
-                      <div className="mt-4 text-white/60">
-                        Your results will appear here after you click{" "}
-                        <span className="text-white font-bold">Run</span>.
-                      </div>
-                    </div>
-                  </div>
-                </>
-	              ) : (
-                <div className="glass-card p-8">
-                  <h2 className="text-2xl font-extrabold text-white">Results</h2>
-                  <p className="mt-1 text-lg text-white/90 w-full" style={{ textAlign: "justify" }}>
-                    Histograms of the added measures and models of the chosen criteria sets.
-                  </p>
-
-                  <div className="divider" />
-
-                  {/* Measures */}
-                  <div className="mt-6 grid grid-cols-1 gap-5">
-                    {results.measures.map((m) => (
-                      <InteractiveGraph
-                        key={m.measureKey}
-                        title={m.title}
-                        data={m.main}
-                        showGroundTruth={compareToTruth}
-                        onRequestExplanation={handleRequestExplanation}
-                        interactive={m.measureKey === "repair_maxsat"}
-                      />
-                    ))}
-                  </div>
-
-                  {/* Models section: show only if user selected >= 1 model AND backend returned per-model graphs */}
-                  {anyModelSelected && results.models && results.models.length > 0 && (
-                    <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-6">
-                      <h3 className="text-xl font-extrabold text-white">Models</h3>
-
-                      <div className="mt-5 space-y-6">
-                        {results.models.map((modelBlock) => (
-                          <div
-                            key={modelBlock.modelKey}
-                            className="rounded-2xl border border-white/10 bg-white/5 p-5"
-                          >
-                            <div className="text-lg font-extrabold text-white">{modelBlock.title}</div>
-
-                            <div className="mt-4 space-y-5">
-                              {modelBlock.measures.map((mm) => (
-                                <InteractiveGraph
-                                  key={`${modelBlock.modelKey}-${mm.measureKey}`}
-                                  title={mm.title}
-                                  data={mm.data}
-                                  showGroundTruth={compareToTruth}
-                                  onRequestExplanation={handleRequestExplanation}
-                                  interactive={mm.measureKey === "repair_maxsat"}
-                                />
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-	            )}
             </div>
           </div>
         </main>
