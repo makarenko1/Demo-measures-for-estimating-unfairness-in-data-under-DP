@@ -1,3 +1,26 @@
+"""
+main.py - FastAPI Backend Server
+
+This module implements the REST API backend for the fairness measurement application.
+It provides endpoints for:
+1. Running fairness measures on datasets (TVD-based, Repair-based, Contribution-based)
+2. Verifying models against fairness criteria
+3. Generating explanations for results
+
+The server handles:
+- CSV data parsing and validation
+- Differential privacy via epsilon parameter
+- Multiple fairness criteria sets
+- Optional ground truth comparison (admin mode)
+- Error handling with informative messages
+
+Architecture:
+- Three unfairness measures with different computational models
+- Model verification using scikit-learn classifiers
+- Noise addition for differential privacy
+- Truncation of negative values to 0
+"""
+
 from __future__ import annotations
 
 import io
@@ -14,20 +37,32 @@ from .measures.proxy_repair_maxsat import ProxyRepairMaxSat
 from .measures.tuple_contribution import TupleContribution
 from .model_verification import verify_models_for_criteria_sets
 
+# Type aliases for measure and model keys
 MeasureKey = Literal["mi_proxy_tvd", "repair_maxsat", "tuple_contribution"]
 ModelKey = Literal["random_forest", "neural_network"]
 
 
 class CriteriaTriple(BaseModel):
-    a: str
-    b: str
-    c: str = ""
+    """
+    Fairness criterion specification
+    
+    A fairness criterion defines the relationship between:
+    - a: Protected attribute (e.g., "gender")
+    - b: Response/outcome attribute (e.g., "hired")
+    - c: Optional admissible set (attributes we can condition on, e.g., "education")
+    
+    Format representation: "a" depends on "b", given "c"
+    """
+    a: str          # Protected attribute
+    b: str          # Response attribute
+    c: str = ""     # Admissible set (optional)
 
 
 class MeasureRequest(BaseModel):
-    key: MeasureKey
-    epsilon: float = Field(..., ge=0.0, le=10.0)
-    tuple_k: Optional[int] = None
+    """Configuration for a fairness measure calculation"""
+    key: MeasureKey                          # Which measure to calculate
+    epsilon: float = Field(..., ge=0.0)     # Privacy budget for differential privacy
+    tuple_k: Optional[int] = None           # For tuple contribution: top-k tuples to consider
 
 
 class RunRequest(BaseModel):

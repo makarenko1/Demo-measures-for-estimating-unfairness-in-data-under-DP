@@ -1,3 +1,28 @@
+"""
+proxy_repair_maxsat.py - Repair-based Unfairness Measure
+
+Implements the Repair MaxSAT proxy for estimating unfairness.
+
+Key Concept:
+The repair measure estimates how much data modification is needed to achieve fairness.
+It converts fairness criteria into logical constraints and uses a weighted MaxSAT solver
+to find the minimal number of tuples that must be changed.
+
+Algorithm:
+1. Encode each tuple in the dataset as a Boolean variable
+2. Convert fairness criteria (MVD constraints) into 3-CNF clauses
+3. Add soft clauses (maximize satisfied clauses) and hard clauses (must satisfy)
+4. Solve the MaxSAT problem to find the repair size
+5. Process data in chunks for large datasets
+6. Add Laplace noise for differential privacy
+
+Features:
+- Supports chunk-based processing for scalability
+- Optional callbacks for progress tracking
+- Configurable soft clause percentage for approximation
+- Differential privacy via epsilon parameter
+"""
+
 import time
 from itertools import combinations
 from typing import Callable, Optional
@@ -10,20 +35,30 @@ from z3 import Bool, Or, Not, Optimize, sat
 
 class ProxyRepairMaxSat:
     """
-    ProxyRepairMaxSat
+    ProxyRepairMaxSat - Repair-based unfairness measure using MaxSAT formulation
 
     Implementation of the proxy repair metric based on a MaxSAT formulation.
+    Estimates the minimal data repair needed for fairness by treating the problem
+    as a weighted MaxSAT optimization problem.
+
     This version assumes that the protected, response, and admissible sets
     each contain at most one attribute (a single column).
 
-    The method converts each fairness criterion into a set of logical
-    clauses (soft and hard) representing multivalued dependency (MVD)
-    constraints, then solves a weighted MaxSAT problem to estimate the
-    minimal data repair needed for fairness. Laplace noise can be added
-    for differential privacy.
+    Attributes:
+        dataset (pd.DataFrame): The input dataset to analyze
     """
 
     def __init__(self, datapath=None, data=None):
+        """
+        Initialize the repair measure calculator
+        
+        Args:
+            datapath: Path to CSV file (mutually exclusive with data)
+            data: pandas DataFrame (mutually exclusive with datapath)
+            
+        Raises:
+            ValueError: If both or neither datapath and data are provided
+        """
         if (datapath is None and data is None) or (datapath is not None and data is not None):
             raise ValueError("Usage: Should pass either datapath or data itself")
         if datapath is not None:
@@ -43,11 +78,51 @@ class ProxyRepairMaxSat:
         """
         Computes the proxy repair measure using a MaxSAT solver.
 
-        Each criterion is defined by two or three column names:
-          (protected, response) or (protected, response, admissible).
+        Algorithm:
+        1. For each criterion, prepare the data (encode and clean if requested)
+        2. If chunk_size is None: process all data at once
+           If chunk_size is set: process data in chunks and accumulate results
+        3. For each chunk/dataset: solve MaxSAT problem to find repair size
+        4. Sum repair counts across all chunks and criteria
+        5. Add Laplace noise for differential privacy if epsilon is provided
+        6. Call on_chunk_complete callback after each chunk (if provided)
 
-        The method encodes tuples as Boolean variables, builds soft and hard
-        3-CNF clauses for each criterion, and solves the combined MaxSAT
+        Parameters:
+        -----------
+        fairness_criteria : list[list[str]]
+            Each criterion is [protected, response] or [protected, response, admissible]
+            Example: [["gender", "hired"], ["age", "promoted", "education"]]
+        
+        epsilon : float or None
+            Privacy budget for differential privacy
+            If None: no noise added (non-private)
+            If provided: Laplace noise added with scale = sensitivity / epsilon
+        
+        encode_and_clean : bool
+            If True: label-encode categorical columns
+            If False: use raw data as-is
+        
+        chunk_size : int or None
+            If None: process all data at once
+            If int: process data in chunks of this size, sum results
+            Default 100: process in chunks of 100 rows
+        
+        soft_clauses_percentage : float (0.0 to 1.0)
+            Fraction of soft clauses to include in solver
+            1.0 (default): use all soft clauses
+            0.5: use ~50% of soft clauses for faster approximation
+        
+        on_chunk_complete : Callable[[float], None] or None
+            Optional callback function called after each chunk
+            Receives the running total repair value as parameter
+            Useful for progress tracking in UI
+
+        Returns:
+        --------
+        float
+            The estimated repair value (sum of repairs across all chunks/criteria)
+            May be noised if epsilon is provided
+        """
         optimization.
 
         Parameters

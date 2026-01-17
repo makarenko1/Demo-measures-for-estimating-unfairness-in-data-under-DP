@@ -1,3 +1,28 @@
+"""
+model_verification.py - Model-based Fairness Verification
+
+This module implements fairness verification using machine learning models.
+It trains Random Forest and Neural Network classifiers on different criteria sets
+and compares their predictions to evaluate fairness.
+
+Algorithm:
+1. Split data into features, target (response), and protected attributes
+2. Train models on noisy data (with DP) and optionally on true data (without DP)
+3. Evaluate models on both criteria sets
+4. Compare predictions between criteria sets to measure discrimination
+5. Report disparate impact or performance differences
+
+Models:
+- Random Forest: Ensemble of decision trees (fast, robust)
+- Neural Network (MLP): Deep neural network (flexible, data-hungry)
+
+Features:
+- Automatic label/protected attribute binarization
+- One-hot encoding of categorical features
+- Optional ground truth comparison (admin mode)
+- Differential privacy support via epsilon
+"""
+
 from __future__ import annotations
 
 from typing import Any, Iterable, List, Optional
@@ -9,7 +34,20 @@ from sklearn.neural_network import MLPClassifier
 
 
 def _to_binary_series(s: pd.Series) -> pd.Series:
-    """Convert a label/protected column into 0/1 if possible."""
+    """
+    Convert any categorical or continuous column to binary (0/1)
+    
+    Strategy:
+    - If numeric and already 0/1: keep as-is
+    - If numeric and continuous: split at median
+    - If categorical: code as 0 (most frequent) vs 1 (others)
+    
+    Args:
+        s: Input pandas Series
+        
+    Returns:
+        Binary Series with values 0 or 1
+    """
     if pd.api.types.is_numeric_dtype(s):
         # Treat > median as 1 if not already 0/1
         uniq = pd.unique(s.dropna())
@@ -26,6 +64,21 @@ def _to_binary_series(s: pd.Series) -> pd.Series:
 
 
 def _make_xy(df: pd.DataFrame, protected_col: str, label_col: str, extra_feature: Optional[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Prepare feature matrix X and target vector y for model training
+    
+    Args:
+        df: Input dataframe
+        protected_col: Name of protected attribute column
+        label_col: Name of target/response column
+        extra_feature: Optional additional feature column
+        
+    Returns:
+        Tuple of (X, y, protected_attr)
+        - X: Feature matrix (one-hot encoded)
+        - y: Binary target vector
+        - protected_attr: Binary protected attribute vector
+    """
     cols = [c for c in df.columns if c not in {label_col}]
     if extra_feature and extra_feature in df.columns and extra_feature not in cols:
         cols.append(extra_feature)

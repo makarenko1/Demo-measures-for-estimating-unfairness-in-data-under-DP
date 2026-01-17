@@ -1,11 +1,27 @@
+/**
+ * InteractiveGraph.tsx - Interactive Histogram Visualization Component
+ * 
+ * Renders a bar chart with two bars per category (for comparing two criteria sets).
+ * Features:
+ * - Hover hints showing bar values
+ * - Click-to-explain functionality (for repair measure)
+ * - Admin mode: displays both ground truth and noisy values side-by-side
+ * - Ground truth bars are darker and positioned on the left
+ * - Legend showing color scheme (only in admin mode)
+ */
+
 import { useState } from 'react';
 import { HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
 
+/**
+ * Bar graph data structure containing categories and their values
+ * When admin mode is enabled, includes both noisy (with DP) and true (without DP) values
+ */
 export interface BarGraphData {
-  categories: string[];
-  values: number[];
-  trueValues?: number[];
+  categories: string[];      // Category labels (e.g., "Criteria set 1", "Criteria set 2")
+  values: number[];          // Noisy values (with differential privacy)
+  trueValues?: number[];     // Ground truth values (only in admin mode)
 }
 
 export default function InteractiveGraph({

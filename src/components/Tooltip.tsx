@@ -1,5 +1,27 @@
+/**
+ * Tooltip.tsx - Reusable Tooltip Component
+ * 
+ * Displays help text or additional information on hover.
+ * Used throughout the app for explaining concepts like:
+ * - Differential privacy and epsilon
+ * - Fairness criteria format
+ * - Measure explanations
+ * 
+ * Usage:
+ * <Tooltip label="Explanation text here">
+ *   <IconComponent />
+ * </Tooltip>
+ */
+
 import { ReactNode, useState } from 'react';
 
+/**
+ * Tooltip component
+ * Shows help text on hover above the trigger element
+ * 
+ * @param label - The tooltip text to display
+ * @param children - The trigger element (usually a help icon)
+ */
 export default function Tooltip({
   label,
   children,

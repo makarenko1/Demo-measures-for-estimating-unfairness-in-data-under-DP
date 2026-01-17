@@ -1,26 +1,46 @@
+/**
+ * types/index.ts - TypeScript Type Definitions
+ * 
+ * Defines all the shared types used throughout the application.
+ * These types represent the structure of data flowing between frontend and backend.
+ */
+
 import type { BarGraphData } from "../components/InteractiveGraph";
 import type { MeasureKey } from "../components/LeftPanel";
 
+/**
+ * Result from a single unfairness measure calculation
+ * Contains histogram data showing fairness metrics for two criteria sets
+ */
 export type MeasureResult = {
-  measureKey: MeasureKey;
-  title: string;
-  main: BarGraphData;
-  verification: BarGraphData; // keep for backward compatibility (can still be used)
+  measureKey: MeasureKey;                    // Which measure was calculated
+  title: string;                             // Display name (e.g., "TVD-based Unfairness")
+  main: BarGraphData;                        // Histogram data for the measure
+  verification: BarGraphData;                // Kept for backward compatibility
 };
 
+/**
+ * Result from model-based fairness verification
+ * Contains histograms of model predictions for each measure under this model
+ */
 export type ModelResult = {
-  modelKey: "random_forest" | "neural_network";
-  title: string; // e.g. "Random Forest", "Neural Network"
-  // One graph per enabled measure under this model:
+  modelKey: "random_forest" | "neural_network";  // Which model was used
+  title: string;                                  // Display name (e.g., "Random Forest")
+  // One histogram per enabled measure under this model:
   measures: Array<{
-    measureKey: MeasureKey;
-    title: string; // e.g. "Mutual Information Proxy (TVD)"
-    data: BarGraphData;
+    measureKey: MeasureKey;                       // Which measure is being shown
+    title: string;                                // Display name for the measure
+    data: BarGraphData;                           // Histogram data
   }>;
 };
 
+/**
+ * Complete results from a run
+ * Returned by /api/run endpoint
+ * Contains results for all enabled measures and optionally all enabled models
+ */
 export type Results = {
-  measures: MeasureResult[];
-  notes: string[];
-  models?: ModelResult[]; // present only if user selected ≥1 model
+  measures: MeasureResult[];                      // Results from fairness measures
+  notes: string[];                                // Metadata (e.g., "Rows: 1000")
+  models?: ModelResult[];                         // Optional: results from model verification (if models were enabled)
 };
