@@ -23,13 +23,18 @@ Architecture:
 
 from __future__ import annotations
 
+import os
 import io
+import json
 import traceback
-from typing import Literal, Optional
+from typing import Literal, Optional, Callable, Any
+
+from dotenv import load_dotenv
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .measures.proxy_mutual_information_tvd import ProxyMutualInformationTVD
@@ -37,6 +42,10 @@ from .measures.proxy_repair_maxsat import ProxyRepairMaxSat
 from .measures.tuple_contribution import TupleContribution
 from .model_verification import verify_models_for_criteria_sets
 from .openai_integration import analyze_unfair_tuples
+
+# Load environment variables (e.g., OPENAI_API_KEY) from backend/.env reliably,
+# regardless of where the server is started from.
+load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), ".env"))
 
 # Type aliases for measure and model keys
 MeasureKey = Literal["mi_proxy_tvd", "repair_maxsat", "tuple_contribution"]
@@ -72,6 +81,8 @@ class RunRequest(BaseModel):
     criteria2: list[CriteriaTriple]
     measures: list[MeasureRequest]
     models: list[ModelKey] = []
+    # Optional per-model epsilon settings. When omitted, models default to using epsilon=10.
+    model_eps: Optional[dict[str, float]] = None
     compare_to_truth: bool = False
 
 
@@ -130,68 +141,68 @@ def _truncate_negative(value: float) -> float:
 
 
 @app.post("/api/run")
-def run(req: RunRequest):
+def run(req: RunRequest, request: Request):
     """
-    Contract:
-      Returns JSON:
-        {
-          "measures": [{ "measureKey", "title", "main": {categories, values, trueValues?} }],
-          "models":   [{ "modelKey", "title", "data": {categories, values, trueValues?} }],   # only if req.models not empty
-          "notes":    [string]
-        }
+    Streams results as they become available using Server-Sent Events.
+    
+    Flow:
+    1. First, calculate TVD and Tuple Contribution measures (fast)
+    2. Stream those results immediately
+    3. Then calculate Repair measure chunks, streaming updates after each chunk completes
+    4. Finally add model results if requested
+    
+    Contract: Streams newline-delimited JSON objects, each containing a partial Results object.
+      First message has all measures except repair (or just the non-repair ones).
+      Subsequent messages update repair measure with new chunk data.
+      Final message includes models if applicable.
     """
-    try:
-        # Per your request: NO encode/clean here. Just load the CSV as-is.
-        df = pd.read_csv(io.StringIO(req.csv_text))
+    async def generate():
+        try:
+            # Parse CSV and criteria
+            df = pd.read_csv(io.StringIO(req.csv_text))
+            crit1 = _criteria_to_list(req.criteria1)
+            crit2 = _criteria_to_list(req.criteria2)
 
-        crit1 = _criteria_to_list(req.criteria1)
-        crit2 = _criteria_to_list(req.criteria2)
+            notes: list[str] = [
+                f"Rows: {len(df)}",
+                f"Columns: {len(df.columns)}",
+            ]
 
-        notes: list[str] = [
-            f"Rows: {len(df)}",
-            f"Columns: {len(df.columns)}",
-        ]
+            # Separate measures: repair vs others (TVD, Contribution)
+            repair_measures = [m for m in req.measures if m.key == "repair_maxsat"]
+            other_measures = [m for m in req.measures if m.key != "repair_maxsat"]
 
-        measures_out = []
-        for m in req.measures:
-            key = m.key
-            title = (
-                "Mutual Information Proxy (TVD)"
-                if key == "mi_proxy_tvd"
-                else "Repair MaxSAT Proxy"
-                if key == "repair_maxsat"
-                else "Tuple Contribution"
-            )
+            # Calculate non-repair measures first (fast)
+            other_results = []
+            for m in other_measures:
+                key = m.key
+                title = (
+                    "TVD-based Unfairness"
+                    if key == "mi_proxy_tvd"
+                    else "Contribution-based Unfairness"
+                )
 
-            if key == "mi_proxy_tvd":
-                algo = ProxyMutualInformationTVD(data=df)
-                v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False)
-                v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False)
-                t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
-                t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+                if key == "mi_proxy_tvd":
+                    algo = ProxyMutualInformationTVD(data=df)
+                    v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False)
+                    v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False)
+                    t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+                    t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
 
-            elif key == "repair_maxsat":
-                algo = ProxyRepairMaxSat(data=df)
-                v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False, chunk_size=100)
-                v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False, chunk_size=100)
-                t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False, chunk_size=100) if req.compare_to_truth else None
-                t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False, chunk_size=100) if req.compare_to_truth else None
+                else:  # tuple_contribution
+                    algo = TupleContribution(data=df)
+                    k = int(m.tuple_k or 200)
+                    v1 = algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False)
+                    v2 = algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False)
+                    t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+                    t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
 
-            else:  # tuple_contribution
-                algo = TupleContribution(data=df)
-                k = int(m.tuple_k or 200)
-                v1 = algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False)
-                v2 = algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False)
-                t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
-                t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+                values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
+                true_values = None
+                if req.compare_to_truth and t1 is not None and t2 is not None:
+                    true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
 
-            values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
-            true_values = None
-            if req.compare_to_truth and t1 is not None and t2 is not None:
-                true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
-
-            measures_out.append(
-                {
+                other_results.append({
                     "measureKey": key,
                     "title": title,
                     "main": {
@@ -199,23 +210,150 @@ def run(req: RunRequest):
                         "values": values,
                         "trueValues": true_values,
                     },
+                })
+
+            # Stream initial results (non-repair measures)
+            yield json.dumps({"measures": other_results, "models": [], "notes": notes}) + "\n"
+
+            # Calculate repair measures with streaming updates per chunk
+            repair_results = []
+            for m in repair_measures:
+                algo = ProxyRepairMaxSat(data=df)
+                # We'll stream partial repair values per chunk.
+                # The "Stop" button aborts the fetch; on disconnect we stop between chunks.
+                def _should_stop() -> bool:
+                    return False
+
+                v1_running: float = 0.0
+                v2_running: float = 0.0
+
+                # Insert a repair measure entry immediately so the UI has a slot to update.
+                repair_entry = {
+                    "measureKey": "repair_maxsat",
+                    "title": "Repair-based Unfairness",
+                    "main": {
+                        "categories": ["Criteria set 1", "Criteria set 2"],
+                        "values": [0.0, 0.0],
+                        "trueValues": None,
+                    },
                 }
-            )
+                repair_results.append(repair_entry)
 
-        models_out = []
-        if req.models:
-            models_out = verify_models_for_criteria_sets(
-                df_full=df,
-                criteria_set1=crit1,
-                criteria_set2=crit2,
-                models=list(req.models),
-                compare_to_truth=req.compare_to_truth,
-            )
+                async def _emit_update():
+                    all_measures = other_results + repair_results
+                    yield json.dumps({"measures": all_measures, "models": [], "notes": notes}) + "\n"
 
-        return {"measures": measures_out, "models": models_out, "notes": notes}
+                # Helper to update the entry and yield.
+                def _set_repair_values(v1_total: float, v2_total: float, t1_total: Optional[float] = None, t2_total: Optional[float] = None):
+                    vals = [
+                        _truncate_negative(_avg_measure_value(v1_total, len(crit1))),
+                        _truncate_negative(_avg_measure_value(v2_total, len(crit2))),
+                    ]
+                    repair_entry["main"]["values"] = vals
+                    if req.compare_to_truth and t1_total is not None and t2_total is not None:
+                        repair_entry["main"]["trueValues"] = [
+                            _truncate_negative(_avg_measure_value(t1_total, len(crit1))),
+                            _truncate_negative(_avg_measure_value(t2_total, len(crit2))),
+                        ]
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"{e}\n\n{traceback.format_exc()}")
+                # Stream chunks for criteria set 1 and 2 in an interleaved manner.
+                # This makes both sides update "in parallel" (one update here, one update there).
+                gen1 = iter(
+                    algo.calculate_stream(
+                        crit1,
+                        epsilon=m.epsilon,
+                        encode_and_clean=False,
+                        chunk_size=100,
+                        should_stop=lambda: False,
+                    )
+                )
+                gen2 = iter(
+                    algo.calculate_stream(
+                        crit2,
+                        epsilon=m.epsilon,
+                        encode_and_clean=False,
+                        chunk_size=100,
+                        should_stop=lambda: False,
+                    )
+                )
+
+                # In admin mode, also stream the "true" (non-private) repair totals.
+                t1_running: float = 0.0
+                t2_running: float = 0.0
+                tgen1 = None
+                tgen2 = None
+                if req.compare_to_truth:
+                    tgen1 = iter(
+                        algo.calculate_stream(
+                            crit1,
+                            epsilon=None,
+                            encode_and_clean=False,
+                            chunk_size=100,
+                            should_stop=lambda: False,
+                        )
+                    )
+                    tgen2 = iter(
+                        algo.calculate_stream(
+                            crit2,
+                            epsilon=None,
+                            encode_and_clean=False,
+                            chunk_size=100,
+                            should_stop=lambda: False,
+                        )
+                    )
+
+                done1 = False
+                done2 = False
+                while not (done1 and done2):
+                    # Step criteria set 1
+                    if not done1:
+                        try:
+                            v1_running = float(next(gen1))
+                            if tgen1 is not None:
+                                t1_running = float(next(tgen1))
+                            if await request.is_disconnected():
+                                return
+                            _set_repair_values(v1_running, v2_running, t1_running, t2_running)
+                            all_measures = other_results + repair_results
+                            yield json.dumps({"measures": all_measures, "models": [], "notes": notes}) + "\n"
+                        except StopIteration:
+                            done1 = True
+
+                    # Step criteria set 2
+                    if not done2:
+                        try:
+                            v2_running = float(next(gen2))
+                            if tgen2 is not None:
+                                t2_running = float(next(tgen2))
+                            if await request.is_disconnected():
+                                return
+                            _set_repair_values(v1_running, v2_running, t1_running, t2_running)
+                            all_measures = other_results + repair_results
+                            yield json.dumps({"measures": all_measures, "models": [], "notes": notes}) + "\n"
+                        except StopIteration:
+                            done2 = True
+
+            # Calculate models if requested (at the end)
+            models_out = []
+            if req.models:
+                models_out = verify_models_for_criteria_sets(
+                    df_full=df,
+                    criteria_set1=crit1,
+                    criteria_set2=crit2,
+                    models=list(req.models),
+                    model_eps=req.model_eps,
+                    compare_to_truth=req.compare_to_truth,
+                )
+
+            # Final results with models
+            all_measures = other_results + repair_results
+            yield json.dumps({"measures": all_measures, "models": models_out, "notes": notes}) + "\n"
+
+        except Exception as e:
+            error_msg = f"{e}\n\n{traceback.format_exc()}"
+            yield json.dumps({"error": error_msg, "measures": [], "models": [], "notes": []}) + "\n"
+
+    return StreamingResponse(generate(), media_type="application/x-ndjson")
 
 
 @app.post("/api/explain")
@@ -231,21 +369,27 @@ def explain(req: ExplainRequest):
     Otherwise:
     - Returns a simple explanation based on which bar has highest value
     """
-    # If we have tuples and API key, use ChatGPT for intelligent explanation
-    if req.unfair_tuples and req.openai_api_key:
+    # If we have tuples and an API key (either provided in the request or present
+    # in the server environment), use ChatGPT for intelligent explanation.
+    # Hints/explanations should work even when the key is only set via env.
+    if req.unfair_tuples and (req.openai_api_key or os.getenv("OPENAI_API_KEY")):
         try:
             criterion_desc = req.criterion_description or "fairness criterion"
             explanation = analyze_unfair_tuples(
                 tuples=req.unfair_tuples,
                 dataset_shape=(1000, len(req.unfair_tuples[0]) if req.unfair_tuples else 10),  # estimate
                 criteria_description=criterion_desc,
-                api_key=req.openai_api_key,
-                top_n=100  # Analyze top 100 unfair tuples
+                # Prefer an explicit key from the request, but fall back to
+                # the server environment (OPENAI_API_KEY) so the frontend never
+                # needs to handle secrets.
+                api_key=(req.openai_api_key or os.getenv("OPENAI_API_KEY")),
+                top_n=100,  # Analyze top 100 unfair tuples
+                unfairness_score=(req.values[0] if req.values else None),
             )
             return {"explanation": explanation}
         except Exception as e:
-            # Fallback to simple explanation if ChatGPT fails
-            return {"explanation": f"ChatGPT analysis failed: {str(e)}. Please provide OpenAI API key or check connection."}
+            # Keep failure messages concise for the UI.
+            return {"explanation": f"ChatGPT analysis failed: {str(e)}"}
     
     # Fallback: simple explanation based on highest value
     if not req.values:
@@ -255,9 +399,8 @@ def explain(req: ExplainRequest):
     label = req.labels[idx] if idx < len(req.labels) else f"bar {idx+1}"
     val = req.values[idx]
     explanation = (
-        f"The largest unfairness is in {label} (≈ {val:.3f}). "
-        "This indicates higher estimated unfairness for that criteria set. "
-        "Provide unfair_tuples and openai_api_key in the request for ChatGPT-powered analysis."
+        f"Unfairness for {label} is ≈ {val:.4f}. "
+        "Provide unfair_tuples for a concise pattern-based explanation of which types of tuples contribute most."
     )
     return {"explanation": explanation}
 

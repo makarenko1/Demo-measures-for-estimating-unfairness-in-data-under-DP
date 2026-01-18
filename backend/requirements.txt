@@ -10,4 +10,6 @@ pandas
 scipy
 scikit-learn
 torch
-z3-solver
+z3-solver==4.12.2.0
+openai>=1.0.0
+python-dotenv>=1.0.0

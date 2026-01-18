@@ -60,7 +60,154 @@ async function postJson(path: string, payload: unknown) {
  * @returns Results object with measures and models arrays
  */
 export function apiRun(payload: unknown) {
-  return postJson('/api/run', payload);
+  // /api/run responds as newline-delimited JSON (NDJSON) even for models-only runs.
+  // Using res.json() will fail with: "Unexpected non-whitespace character after JSON".
+  // For non-stream usage, we fetch the full text and parse the *last* JSON object.
+  return (async () => {
+    const url = `${API_BASE}/api/run`;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch (e: any) {
+      throw new Error(
+        `Failed to reach backend at ${url}. ` +
+          `Make sure it's running: uvicorn backend.main:app --reload --reload-dir backend --port 8000`
+      );
+    }
+
+    if (!res.ok) {
+      const msg = await res.text().catch(() => '');
+      throw new Error(msg || `Backend error ${res.status} ${res.statusText}`);
+    }
+
+    const text = await res.text();
+    // NDJSON: parse the last non-empty line.
+    const lines = text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (lines.length === 0) {
+      throw new Error('Empty response from backend');
+    }
+    try {
+      return JSON.parse(lines[lines.length - 1]);
+    } catch (e) {
+      // As a fallback, try parsing the entire body as JSON.
+      return JSON.parse(text);
+    }
+  })();
+}
+
+/**
+ * Streams results from /api/run as they become available
+ * 
+ * The backend streams newline-delimited JSON objects. Each line contains
+ * a partial Results object with measures completed so far. The onUpdate
+ * callback is invoked for each line received.
+ * 
+ * @param payload - Run configuration request
+ * @param onUpdate - Callback invoked with each partial Results update
+ * @param signal - AbortSignal to stop streaming (optional)
+ * @returns Promise that resolves when stream completes
+ */
+export async function apiRunStreaming(
+  payload: unknown,
+  onUpdate: (results: unknown) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const url = `${API_BASE}/api/run`;
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch (e: any) {
+    // If the user pressed Stop, fetch may reject with AbortError (browser)
+    // or other abort-related errors. This should be treated as a normal stop.
+    if (signal?.aborted || e?.name === 'AbortError') {
+      return;
+    }
+    throw new Error(
+      `Failed to reach backend at ${url}. ` +
+      `Make sure it's running: uvicorn backend.main:app --reload --reload-dir backend --port 8000`
+    );
+  }
+
+  if (!res.ok) {
+    const msg = await res.text().catch(() => '');
+    throw new Error(msg || `Backend error ${res.status} ${res.statusText}`);
+  }
+
+  // Read streaming response line by line
+  const reader = res.body?.getReader();
+  if (!reader) {
+    throw new Error('No response body');
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  try {
+    while (true) {
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (e: any) {
+        // When the user aborts, some runtimes throw here (e.g. "BodyStreamBuffer was aborted")
+        // instead of at fetch(). Treat this as a normal stop with no error.
+        if (signal?.aborted || e?.name === 'AbortError') {
+          break;
+        }
+        // Also handle common abort message variants.
+        if (typeof e?.message === 'string' && e.message.toLowerCase().includes('aborted')) {
+          break;
+        }
+        throw e;
+      }
+
+      const { done, value } = chunk;
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      
+      // Process all complete lines
+      for (let i = 0; i < lines.length - 1; i++) {
+        const line = lines[i].trim();
+        if (line) {
+          try {
+            const data = JSON.parse(line);
+            onUpdate(data);
+          } catch (e) {
+            console.error('Failed to parse streaming response:', line, e);
+          }
+        }
+      }
+      
+      // Keep the incomplete last line in the buffer
+      buffer = lines[lines.length - 1];
+    }
+
+    // Process any remaining data in buffer
+    if (buffer.trim()) {
+      try {
+        const data = JSON.parse(buffer);
+        onUpdate(data);
+      } catch (e) {
+        console.error('Failed to parse final streaming response:', buffer, e);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 /**

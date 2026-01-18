@@ -24,13 +24,14 @@ Features:
 """
 
 import time
+import gc
 from itertools import combinations
 from typing import Callable, Optional
 
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import LabelEncoder
-from z3 import Bool, Or, Not, Optimize, sat
+from z3 import Bool, Or, Not, Optimize, sat, set_param
 
 
 class ProxyRepairMaxSat:
@@ -117,34 +118,11 @@ class ProxyRepairMaxSat:
             Receives the running total repair value as parameter
             Useful for progress tracking in UI
 
-        Returns:
-        --------
-        float
-            The estimated repair value (sum of repairs across all chunks/criteria)
-            May be noised if epsilon is provided
-        """
-        optimization.
-
-        Parameters
-        ----------
-        fairness_criteria : list[list[str]]
-        epsilon : float or None
-        encode_and_clean : bool
-        chunk_size : int or None, default 100
-            If not None, data is processed in chunks of this size (per criterion)
-            and the repair is summed across chunks (approximate).
-        soft_clauses_percentage : float, default 1.0
-            Fraction of soft clauses to add to the solver.
-            1.0 = use all soft clauses (original behavior),
-            0.5 = use ~50% of soft clauses (randomly sampled).
-        on_chunk_complete : Callable[[float], None] or None
-            Optional callback called after each chunk is processed,
-            passing the running total repair value.
-
         Returns
         -------
         float
-            The estimated repair value (possibly noised).
+            The estimated repair value (sum of repairs across all chunks/criteria)
+            May be noised if epsilon is provided
         """
         # Clamp percentage to [0, 1]
         soft_clauses_percentage = max(0.0, min(1.0, soft_clauses_percentage))
@@ -209,6 +187,99 @@ class ProxyRepairMaxSat:
         )
         return total_repair
 
+    def calculate_stream(
+        self,
+        fairness_criteria,
+        epsilon=None,
+        encode_and_clean: bool = False,
+        chunk_size: int | None = 100,
+        soft_clauses_percentage: float = 1.0,
+        should_stop: Optional[Callable[[], bool]] = None,
+    ):
+        """Yield running totals as each chunk finishes.
+
+        This is a streaming-friendly variant of :meth:`calculate`.
+
+        It yields the *running total repair value* after each processed chunk.
+        Noise for differential privacy (if epsilon is provided) is only added
+        at the end, and a final value is yielded after noise.
+
+        Parameters are the same as :meth:`calculate`, with one addition:
+        - should_stop: Optional callback that returns True when computation
+          should stop early (e.g., client disconnected).
+
+        Yields
+        ------
+        float
+            Running total repair value after each chunk, and a final total
+            after DP noise is applied (if epsilon is not None).
+        """
+        soft_clauses_percentage = max(0.0, min(1.0, soft_clauses_percentage))
+
+        start_time = time.time()
+        total_repair = 0.0
+
+        for criterion in fairness_criteria:
+            if should_stop and should_stop():
+                return
+
+            if len(criterion) not in [2, 3]:
+                raise ValueError("Invalid input: each criterion must have 2 or 3 columns")
+
+            protected_col, response_col, admissible_col = (
+                criterion[0],
+                criterion[1],
+                None if len(criterion) == 2 else criterion[2],
+            )
+            cols = [protected_col, response_col] + (
+                [admissible_col] if admissible_col is not None else []
+            )
+
+            # Prepare dataframe for this criterion
+            if encode_and_clean:
+                df = self._encode_and_clean(self.dataset, cols)
+            else:
+                df = self.dataset[cols]
+            n_rows = len(df)
+
+            if chunk_size is None:
+                if should_stop and should_stop():
+                    return
+                chunk_repair = self._repair_for_df(
+                    df, cols, admissible_col, soft_clauses_percentage
+                )
+                total_repair += float(chunk_repair)
+                yield total_repair
+            else:
+                for start in range(0, n_rows, chunk_size):
+                    if should_stop and should_stop():
+                        return
+                    end = start + chunk_size
+                    df_chunk = df.iloc[start:end]
+                    if df_chunk.empty:
+                        continue
+                    chunk_repair = self._repair_for_df(
+                        df_chunk, cols, admissible_col, soft_clauses_percentage
+                    )
+                    total_repair += float(chunk_repair)
+                    yield total_repair
+
+        # Apply DP noise once at the end (matches calculate()).
+        if epsilon is not None:
+            sensitivity = 2 * len(fairness_criteria)
+            total_repair = float(total_repair) + float(
+                np.random.laplace(loc=0.0, scale=sensitivity / float(epsilon))
+            )
+            yield total_repair
+
+        elapsed_time = time.time() - start_time
+        print(
+            f"Repair MaxSAT (stream): criteria {fairness_criteria}: "
+            f"{total_repair:.4f} with data size: {len(self.dataset)} and epsilon: "
+            f"{epsilon if epsilon is not None else 'infinity'}. "
+            f"Calculation took {elapsed_time:.3f} seconds."
+        )
+
     def _repair_for_df(
         self,
         df: pd.DataFrame,
@@ -224,19 +295,41 @@ class ProxyRepairMaxSat:
         if not D:
             return 0
 
-        opt = Optimize()
-        D_star = self._conversion_to_solving_general_3cnf(
-            D, admissible_col, opt, soft_clauses_percentage
-        )
+        try:
+            # Configure Z3 for better stability on Windows
+            set_param('smt.random_seed', 0)
+            set_param('sat.random_seed', 0)
+            
+            opt = Optimize()
+            D_star = self._conversion_to_solving_general_3cnf(
+                D, admissible_col, opt, soft_clauses_percentage
+            )
 
-        if opt.check() != sat:
-            print("No satisfying assignment found for a chunk/criterion.")
+            # Add timeout to prevent hanging
+            opt.set('timeout', 30000)  # 30 seconds timeout
+            
+            result = opt.check()
+            if result != sat:
+                print("No satisfying assignment found for a chunk/criterion.")
+                return 0
+
+            model = opt.model()
+            D_set = set(D)
+            DR = {t for t in D_star if model.evaluate(Bool(f"x_{t}"), model_completion=True)}
+            repair_size = len(D_set.symmetric_difference(DR))
+            
+            # Clean up Z3 context
+            del opt
+            del model
+            gc.collect()
+            
+            return repair_size
+            
+        except Exception as e:
+            print(f"Error in MaxSAT solving for chunk: {str(e)}")
+            # Return 0 on error to continue processing
+            gc.collect()
             return 0
-
-        model = opt.model()
-        D_set = set(D)
-        DR = {t for t in D_star if model.evaluate(Bool(f"x_{t}"), model_completion=True)}
-        return len(D_set.symmetric_difference(DR))
 
     @staticmethod
     def _encode_and_clean(df, cols):

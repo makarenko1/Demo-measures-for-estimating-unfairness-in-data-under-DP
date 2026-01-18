@@ -177,7 +177,7 @@ function EpsilonControl({
 
 const selectClass =
   'px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 ' +
-  'focus:outline-none focus:ring-2 focus:ring-pink-500/70';
+  'focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70';
 
 const optionStyle: React.CSSProperties = { backgroundColor: '#0f172a', color: '#ffffff' };
 
@@ -194,7 +194,9 @@ export default function LeftPanel({
   setCompareToTruth,
   models,
   setModels,
+  onClearResults,
   onRunMeasures,
+  onStopMeasures,
   onRunModels,
   canRunMeasures,
   canRunModels,
@@ -214,7 +216,9 @@ export default function LeftPanel({
   setCompareToTruth: (v: boolean) => void;
   models: ModelConfigState;
   setModels: (v: ModelConfigState) => void;
+  onClearResults: () => void;
   onRunMeasures: () => void;
+  onStopMeasures: () => void;
   onRunModels: () => void;
   canRunMeasures: boolean;
   canRunModels: boolean;
@@ -261,7 +265,7 @@ export default function LeftPanel({
         <div>
           <h2 className="text-2xl font-extrabold tracking-tight">Parameters Configuration</h2>
           <p className="mt-2 text-lg text-white/90">
-            Upload a CSV, define criteria, select measures and model, then run to see the histograms.
+            Upload a dataset, define criteria, select measures and models, then run to see the results.
           </p>
         </div>
       </div>
@@ -270,7 +274,7 @@ export default function LeftPanel({
 
       {/* Upload */}
       <div className="space-y-2">
-        <label className="label text-xl font-extrabold text-white">Upload Dataset (CSV)</label>
+        <label className="label text-xl font-extrabold text-white">Upload Dataset</label>
 
         <div
           className={[
@@ -328,12 +332,23 @@ export default function LeftPanel({
                   setDataset(null);
                   setCriteria1([]);
                   setCriteria2([]);
+                  setCompareToTruth(false);
+                  setMeasures({
+                    enabled: { mi_proxy_tvd: true, repair_maxsat: true, tuple_contribution: true },
+                    epsilon: { mi_proxy_tvd: "10", repair_maxsat: "10", tuple_contribution: "10" },
+                    tupleK: 200,
+                  });
+                  setModels({
+                    enabled: { random_forest: true, neural_network: true },
+                    epsilon: { random_forest: "10", neural_network: "10" },
+                  });
+                  onClearResults();
                   setOpenC1(false);
                   setOpenC2(false);
                   setC1Draft({ a: '', b: '', c: '' });
                   setC2Draft({ a: '', b: '', c: '' });
                 }}
-                className="text-base text-white/70 hover:text-white"
+                className="btn-secondary"
               >
                 Remove
               </button>
@@ -386,8 +401,7 @@ export default function LeftPanel({
         {/* Criteria set 1 */}
         <div>
           <div className="flex items-center justify-between">
-            <label className="label text-xl font-extrabold text-white">Criteria set 1</label>
-            <span className="text-base text-white/45">Format: "col1" depends on "col2", given "col3"</span>
+            <label className="label text-xl font-extrabold text-white">Criteria Set 1</label>
           </div>
 
           <div className="flex items-center gap-2 mt-2">
@@ -408,13 +422,32 @@ export default function LeftPanel({
           {openC1 && dataset && (
             <div className="mt-2 p-4 rounded-2xl border border-white/10 bg-slate-900/5">
               <div className="flex flex-wrap gap-2 items-center">
+                {/* Column 1 */}
                 <select
                   className={selectClass}
                   value={c1Draft.a}
                   onChange={(e) => setC1Draft({ ...c1Draft, a: e.target.value })}
                 >
                   <option style={optionStyle} value="">
-                    Select…
+                    Column 1
+                  </option>
+                  {columns.map((c) => (
+                    <option style={optionStyle} key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <span className="text-white/70">depends on</span>
+
+                {/* Column 2 */}
+                <select
+                  className={selectClass}
+                  value={c1Draft.b}
+                  onChange={(e) => setC1Draft({ ...c1Draft, b: e.target.value })}
+                >
+                  <option style={optionStyle} value="">
+                    Column 2
                   </option>
                   {columns.map((c) => (
                     <option style={optionStyle} key={c} value={c}>
@@ -425,30 +458,16 @@ export default function LeftPanel({
 
                 <span className="text-white/70">,</span>
 
-                <select
-                  className={selectClass}
-                  value={c1Draft.b}
-                  onChange={(e) => setC1Draft({ ...c1Draft, b: e.target.value })}
-                >
-                  <option style={optionStyle} value="">
-                    Select…
-                  </option>
-                  {columns.map((c) => (
-                    <option style={optionStyle} key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                <span className="text-white/70">given</span>
 
-                <span className="text-white/70">|</span>
-
+                {/* Column 3 */}
                 <select
                   className={selectClass}
                   value={c1Draft.c}
                   onChange={(e) => setC1Draft({ ...c1Draft, c: e.target.value })}
                 >
                   <option style={optionStyle} value="">
-                    Select…
+                    Column 3
                   </option>
                   {columns.map((c) => (
                     <option style={optionStyle} key={c} value={c}>
@@ -496,8 +515,7 @@ export default function LeftPanel({
         {/* Criteria set 2 */}
         <div>
           <div className="flex items-center justify-between">
-            <label className="label text-xl font-extrabold text-white">Criteria set 2</label>
-            <span className="text-base text-white/45">Format: "col1" depends on "col2", given "col3"</span>
+            <label className="label text-xl font-extrabold text-white">Criteria Set 2</label>
           </div>
 
           <div className="flex items-center gap-2 mt-2">
@@ -518,13 +536,32 @@ export default function LeftPanel({
           {openC2 && dataset && (
             <div className="mt-2 p-4 rounded-2xl border border-white/10 bg-slate-900/5">
               <div className="flex flex-wrap gap-2 items-center">
+                {/* Column 1 */}
                 <select
                   className={selectClass}
                   value={c2Draft.a}
                   onChange={(e) => setC2Draft({ ...c2Draft, a: e.target.value })}
                 >
                   <option style={optionStyle} value="">
-                    Select…
+                    Column 1
+                  </option>
+                  {columns.map((c) => (
+                    <option style={optionStyle} key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <span className="text-white/70">depends on</span>
+
+                {/* Column 2 */}
+                <select
+                  className={selectClass}
+                  value={c2Draft.b}
+                  onChange={(e) => setC2Draft({ ...c2Draft, b: e.target.value })}
+                >
+                  <option style={optionStyle} value="">
+                    Column 2
                   </option>
                   {columns.map((c) => (
                     <option style={optionStyle} key={c} value={c}>
@@ -535,30 +572,16 @@ export default function LeftPanel({
 
                 <span className="text-white/70">,</span>
 
-                <select
-                  className={selectClass}
-                  value={c2Draft.b}
-                  onChange={(e) => setC2Draft({ ...c2Draft, b: e.target.value })}
-                >
-                  <option style={optionStyle} value="">
-                    Select…
-                  </option>
-                  {columns.map((c) => (
-                    <option style={optionStyle} key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                <span className="text-white/70">given</span>
 
-                <span className="text-white/70">|</span>
-
+                {/* Column 3 */}
                 <select
                   className={selectClass}
                   value={c2Draft.c}
                   onChange={(e) => setC2Draft({ ...c2Draft, c: e.target.value })}
                 >
                   <option style={optionStyle} value="">
-                    Select…
+                    Column 3
                   </option>
                   {columns.map((c) => (
                     <option style={optionStyle} key={c} value={c}>
@@ -707,14 +730,14 @@ export default function LeftPanel({
         <button
           type="button"
           className="btn-run w-full"
-          disabled={!canRunMeasures || isRunning !== false}
-          onClick={onRunMeasures}
-          title={!canRunMeasures ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
+          disabled={(!canRunMeasures && !isRunning) || false}
+          onClick={isRunning === "measures" ? onStopMeasures : onRunMeasures}
+          title={!canRunMeasures && !isRunning ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
         >
           <PlayIcon spinning={isRunning === "measures"} />
-          {isRunning === "measures" ? 'Running Measures…' : 'Run Measures'}
+          {isRunning === "measures" ? 'Stop Measures' : 'Run Measures'}
         </button>
-        {!canRunMeasures && (
+        {!canRunMeasures && !isRunning && (
           <p className="mt-2 text-xs text-white/55">
             Tip: upload a CSV, add at least one criterion to each set, and enable at least one measure.
           </p>
@@ -727,7 +750,7 @@ export default function LeftPanel({
           <h3 className="text-xl font-extrabold text-white">Results</h3>
           <p className="mt-1 text-base text-white/90">Histograms of the measures for the chosen criteria sets.</p>
 
-          <div className="mt-4 grid grid-cols-1 gap-5">
+          <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-5">
             {results.measures.map((m) => (
               <InteractiveGraph
                 key={m.measureKey}
@@ -736,9 +759,20 @@ export default function LeftPanel({
                 showGroundTruth={compareToTruth}
                 onRequestExplanation={onRequestExplanation}
                 interactive={m.measureKey === "repair_maxsat"}
+                suppressLegend={true}
               />
             ))}
           </div>
+
+          {/* Shared legend for measures (admin mode only) */}
+          {compareToTruth && (
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-6">
+              <LegendItem colorClass="bg-sky-600/70" label="True (Criteria set 1)" />
+              <LegendItem colorClass="bg-sky-400/70" label="Noisy (Criteria set 1)" />
+              <LegendItem colorClass="bg-fuchsia-600/70" label="True (Criteria set 2)" />
+              <LegendItem colorClass="bg-fuchsia-400/70" label="Noisy (Criteria set 2)" />
+            </div>
+          )}
         </div>
       )}
 
@@ -817,31 +851,30 @@ export default function LeftPanel({
           <h3 className="text-xl font-extrabold text-white">Results</h3>
           <p className="mt-1 text-base text-white/90">Histograms of the models for the chosen criteria sets.</p>
 
-          <div className="mt-4 rounded-2xl border border-white/10 bg-white/5 p-6">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {results.models.map((modelBlock) => (
-                <div
-                  key={modelBlock.modelKey}
-                  className="rounded-2xl border border-white/10 bg-white/5 p-5"
-                >
-                  <div className="text-lg font-extrabold text-white">{modelBlock.title}</div>
-
-                  <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {modelBlock.measures.map((mm: { measureKey: string; title: string; data: BarGraphData; }) => (
-                      <InteractiveGraph
-                        key={`${modelBlock.modelKey}-${mm.measureKey}`}
-                        title={mm.title}
-                        data={mm.data}
-                        showGroundTruth={compareToTruth}
-                        onRequestExplanation={onRequestExplanation}
-                        interactive={mm.measureKey === "repair_maxsat"}
-                      />
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
+          {/* Model histograms, styled exactly like measure histograms */}
+          <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {results.models.map((modelBlock) => (
+              <InteractiveGraph
+                key={modelBlock.modelKey}
+                title={modelBlock.title}
+                data={modelBlock.data}
+                showGroundTruth={compareToTruth}
+                onRequestExplanation={onRequestExplanation}
+                interactive={false}
+                suppressLegend={true}
+              />
+            ))}
           </div>
+
+          {/* Shared legend for models (admin mode only) */}
+          {compareToTruth && (
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-6">
+              <LegendItem colorClass="bg-sky-600/70" label="True (Criteria set 1)" />
+              <LegendItem colorClass="bg-sky-400/70" label="Noisy (Criteria set 1)" />
+              <LegendItem colorClass="bg-fuchsia-600/70" label="True (Criteria set 2)" />
+              <LegendItem colorClass="bg-fuchsia-400/70" label="Noisy (Criteria set 2)" />
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -855,5 +888,14 @@ function PlayIcon({ spinning }: { spinning: boolean }) {
         <path d="M8 5v14l11-7L8 5z" fill="currentColor" opacity="0.95" />
       </svg>
     </span>
+  );
+}
+
+function LegendItem({ colorClass, label }: { colorClass: string; label: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <div className={`w-5 h-5 rounded ${colorClass}`} />
+      <span className="text-sm text-white/85">{label}</span>
+    </div>
   );
 }

@@ -18,7 +18,7 @@
  * 5. Handle explanation requests from histograms
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import LeftPanel, {
   MeasureKey,
   MeasureConfigState,
@@ -27,8 +27,9 @@ import LeftPanel, {
   ModelConfigState,
 } from "./components/LeftPanel";
 import { BarGraphData } from "./components/InteractiveGraph";
+import ErrorModal from "./components/ErrorModal";
 import { Results } from "./types";
-import { apiRun, apiExplain } from "./api";
+import { apiRun, apiRunStreaming, apiExplain } from "./api";
 
 /**
  * Maps measure keys to user-friendly display titles
@@ -92,7 +93,8 @@ export default function App() {
   // Model configuration: which models to verify and their privacy budgets
   const [models, setModels] = useState<ModelConfigState>({
     enabled: { random_forest: true, neural_network: true },
-    epsilon: { random_forest: "1.0", neural_network: "1.0" },
+    // Default privacy budget (epsilon)
+    epsilon: { random_forest: "10", neural_network: "10" },
   });
 
   // Measure configuration: which measures to calculate and their parameters
@@ -103,9 +105,10 @@ export default function App() {
       tuple_contribution: true,        // Contribution-based unfairness measure
     },
     epsilon: {
-      mi_proxy_tvd: "1.0",
-      repair_maxsat: "1.0",
-      tuple_contribution: "1.0",
+      // Default privacy budget (epsilon)
+      mi_proxy_tvd: "10",
+      repair_maxsat: "10",
+      tuple_contribution: "10",
     },
     tupleK: 200,                       // Number of top tuples for contribution measure
   });
@@ -116,8 +119,11 @@ export default function App() {
   // Track which operation is currently running
   const [isRunning, setIsRunning] = useState<"measures" | "models" | false>(false);
 
-  // OpenAI API key for ChatGPT-powered explanations
-  const [openaiApiKey, setOpenaiApiKey] = useState<string>("");
+  // Error modal state
+  const [error, setError] = useState<string | null>(null);
+
+  // Abort controller for cancelling measure runs
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Memoized derived state: which measures are enabled
   const enabledMeasureKeys = useMemo(() => {
@@ -142,8 +148,8 @@ export default function App() {
   /**
    * Handles "Run Measures" button click
    * - Validates all inputs
-   * - Calls /api/run endpoint with measure configuration
-   * - Updates results on success
+   * - Calls /api/run endpoint with measure configuration (streaming)
+   * - Updates results on success as they arrive
    */
   const handleRunMeasures = async () => {
     if (isRunning) return;
@@ -155,9 +161,9 @@ export default function App() {
 
     // Validate eps per enabled measure
     const eps: Record<MeasureKey, number> = {
-      mi_proxy_tvd: 1,
-      repair_maxsat: 1,
-      tuple_contribution: 1,
+      mi_proxy_tvd: 10,
+      repair_maxsat: 10,
+      tuple_contribution: 10,
     };
     for (const k of enabledMeasureKeys) {
       eps[k] = validateEpsilon(makeMeasureTitle(k), measures.epsilon[k]);
@@ -171,6 +177,10 @@ export default function App() {
     }
 
     setIsRunning("measures");
+    
+    // Create abort controller for this run
+    abortControllerRef.current = new AbortController();
+    
     try {
       const csv_text = await dataset.file.text();
 
@@ -187,10 +197,39 @@ export default function App() {
         })),
       };
 
-      const data = (await apiRun(payload)) as Results;
-      setResults(data);
+      // Use streaming API to get updates as measures complete
+      await apiRunStreaming(
+        payload,
+        (partialResults: any) => {
+          if (!partialResults.error) {
+            // Preserve existing model results when running measures-only.
+            setResults((prev) => {
+              const next = partialResults as Results;
+              return {
+                measures: next.measures ?? prev?.measures ?? [],
+                models: prev?.models ?? next.models ?? [],
+                notes: next.notes ?? prev?.notes ?? [],
+              } as Results;
+            });
+          }
+        },
+        abortControllerRef.current.signal
+      );
     } finally {
       setIsRunning(false);
+      abortControllerRef.current = null;
+    }
+  };
+
+  /**
+   * Handles stopping a running computation
+   * Aborts the fetch and freezes current results
+   */
+  const handleStopMeasures = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      setIsRunning(false);
+      abortControllerRef.current = null;
     }
   };
 
@@ -222,11 +261,19 @@ export default function App() {
         criteria2,
         compare_to_truth: compareToTruth,
         models: enabledModels,
+        model_eps: modelEps,
         measures: [], // no measures for models-only run
       };
 
       const data = (await apiRun(payload)) as Results;
-      setResults(data);
+      // Preserve existing measure results when running models-only.
+      setResults((prev) => {
+        return {
+          measures: prev?.measures ?? data.measures ?? [],
+          models: data.models ?? prev?.models ?? [],
+          notes: data.notes ?? prev?.notes ?? [],
+        } as Results;
+      });
     } finally {
       setIsRunning(false);
     }
@@ -255,43 +302,58 @@ export default function App() {
       truth_values: typeof truthValue === 'number' ? [truthValue] : undefined,
     };
 
-    // If OpenAI API key is available, include it for ChatGPT-powered explanations
-    if (openaiApiKey.trim() && dataset) {
-      payload.openai_api_key = openaiApiKey;
-      
-      // Extract sample data rows from the dataset to pass as example tuples
-      // In a full implementation, this would be actual problematic tuples from the measure calculation
-      // For now, we extract the first 100 rows to represent problematic cases
+    // Do NOT require an API key on the frontend.
+    // The backend reads OPENAI_API_KEY from backend/.env or the process environment.
+
+
+    // Always include example tuples when available so the backend can generate
+    // a ChatGPT-powered explanation using its own OPENAI_API_KEY.
+    if (dataset?.previewRows && dataset.previewRows.length > 0) {
       const unfairTuples: Record<string, any>[] = [];
-      if (dataset.previewRows && dataset.previewRows.length > 0) {
-        // Convert preview rows to objects with column names
-        for (let i = 0; i < Math.min(dataset.previewRows.length, 5); i++) {
-          const row: Record<string, any> = {};
-          dataset.columns.forEach((col, idx) => {
-            row[col] = dataset.previewRows[i]?.[idx] ?? '';
-          });
-          unfairTuples.push(row);
-        }
+      for (let i = 0; i < Math.min(dataset.previewRows.length, 5); i++) {
+        const row: Record<string, any> = {};
+        dataset.columns.forEach((col, idx) => {
+          row[col] = dataset.previewRows[i]?.[idx] ?? '';
+        });
+        unfairTuples.push(row);
       }
-      
-      if (unfairTuples.length > 0) {
-        payload.unfair_tuples = unfairTuples;
-      }
-      
-      // Provide criterion description based on the title
-      if (title.includes("TVD") || title.includes("Mutual Information")) {
-        payload.criterion_description = "Protected attributes should not depend on response outcomes";
-      } else if (title.includes("Repair")) {
-        payload.criterion_description = "Response outcome should not depend on protected attributes";
-      } else if (title.includes("Contribution")) {
-        payload.criterion_description = "Individual tuples should not disproportionately influence fairness outcomes";
-      }
+      if (unfairTuples.length > 0) payload.unfair_tuples = unfairTuples;
     }
 
-    // Call explain endpoint with the selected bar data
-    const res = await apiExplain(payload);
+    // Provide criterion description based on the measure title
+    if (title.includes('TVD') || title.includes('Mutual Information')) {
+      payload.criterion_description = 'Protected attributes should not depend on response outcomes';
+    } else if (title.includes('Repair')) {
+      payload.criterion_description = 'Response outcome should not depend on protected attributes';
+    } else if (title.includes('Contribution')) {
+      payload.criterion_description = 'Individual tuples should not disproportionately influence fairness outcomes';
+    }
 
-    return (res as any).explanation as string;
+    // Call explain endpoint with the selected bar data.
+    // If the backend call fails (network/CORS/500), fall back to a local explanation
+    // so the UI never shows a generic "could not generate" message.
+    try {
+      const res = await apiExplain(payload);
+      return (res as any).explanation as string;
+    } catch (e: any) {
+      const which = barIndex === 0 ? 'Criteria set 1 (left half)' : 'Criteria set 2 (right half)';
+      const parts: string[] = [];
+      parts.push(`You clicked ${which}.`);
+      parts.push('');
+      parts.push(
+        `This histogram is showing the unfairness score for that criteria set (≈ ${value.toFixed(3)}).`
+      );
+      if (typeof truthValue === 'number') {
+        parts.push(`Ground-truth (non-private) value for this bar is ≈ ${truthValue.toFixed(3)}.`);
+      }
+      parts.push('');
+      parts.push(
+        'If you provided an OpenAI API key, the app will normally use ChatGPT to explain *why* this bar is high based on the tuples that contribute to unfairness.'
+      );
+      const msg = typeof e?.message === 'string' ? e.message : String(e);
+      parts.push(`\n(Explanation service error: ${msg})`);
+      return parts.join('\n');
+    }
   };
 
   return (
@@ -307,23 +369,6 @@ export default function App() {
                 </h1>
                 <p className="mt-2 text-lg text-white/90 max-w-3xl">
                   Estimate and verify unfairness in your dataset.
-                </p>
-              </div>
-              
-              {/* OpenAI API Key Input */}
-              <div className="flex flex-col gap-2 min-w-[320px]">
-                <label className="text-sm font-semibold text-white/75">
-                  OpenAI API Key (Optional)
-                </label>
-                <input
-                  type="password"
-                  placeholder="sk-..."
-                  value={openaiApiKey}
-                  onChange={(e) => setOpenaiApiKey(e.target.value)}
-                  className="px-3 py-2 rounded-lg bg-white/10 border border-white/20 text-white placeholder:text-white/40 focus:outline-none focus:border-white/50 focus:bg-white/15 transition"
-                />
-                <p className="text-xs text-white/50">
-                  Leave empty to use standard explanations. With key: AI-powered analysis.
                 </p>
               </div>
             </div>
@@ -356,25 +401,34 @@ export default function App() {
                   try {
                     await handleRunMeasures();
                   } catch (e: any) {
-                    alert(e?.message ?? "Run failed");
+                    setError(e?.message ?? "Run failed");
                     setIsRunning(false);
                   }
                 }}
+                onStopMeasures={handleStopMeasures}
                 onRunModels={async () => {
                   try {
                     await handleRunModels();
                   } catch (e: any) {
-                    alert(e?.message ?? "Run failed");
+                    setError(e?.message ?? "Run failed");
                     setIsRunning(false);
                   }
                 }}
                 onRequestExplanation={handleRequestExplanation}
+                onClearResults={() => setResults(null)}
               />
             </div>
           </div>
         </main>
 
         <footer className="px-6 pb-8" />
+
+        {/* Error Modal */}
+        <ErrorModal
+          isOpen={error !== null}
+          message={error ?? undefined}
+          onClose={() => setError(null)}
+        />
       </div>
     </div>
   );

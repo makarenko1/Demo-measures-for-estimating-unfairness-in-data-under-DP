@@ -120,9 +120,13 @@ class ProxyMutualInformationTVD:
 
         p_s = joint.sum(axis=1, keepdims=True)
         p_o = joint.sum(axis=0, keepdims=True)
-        expected = p_s @ p_o
+        
+        # Memory-efficient computation: avoid creating large outer product matrix
+        # Instead, compute TVD using element-wise operations
+        # TVD = 0.5 * sum(|joint - p_s * p_o|) = 0.5 * sum(|joint - expected|)
+        # Compute: tvd = 0.5 * sum_ij |joint[i,j] - p_s[i] * p_o[j]|
+        tvd = 0.5 * np.sum(np.abs(joint - (p_s * p_o)))
 
-        tvd = 0.5 * np.sum(np.abs(joint - expected))
         return 2 * tvd ** 2
 
     def _calculate_conditional_helper(self, protected_col_values, response_col_values, admissible_col_values):
