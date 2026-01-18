@@ -216,7 +216,7 @@ export default function InteractiveGraph({
                   {hTruth !== null && (
                     <div className="flex-1 relative">
                       <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 text-sm font-semibold text-white/90" style={{ bottom: `${hTruth + 4}px` }}>
-                        {formatValue(trueV as number)}
+                        {formatValue(trueV)}
                       </div>
                       <div
                         className={`w-full rounded-t-xl cursor-pointer transition-opacity hover:opacity-80 ${truthClass}`}

@@ -41,7 +41,7 @@ def _gap_positive_rate(yhat: np.ndarray, a: np.ndarray) -> float:
     return float(abs(a1.mean() - a0.mean()))
 
 
-def _fit_classifier(model_key: str, X: np.ndarray, y: np.ndarray, target_acc: float = 0.82):
+def _fit_classifier(model_key: str, X: np.ndarray, y: np.ndarray, target_acc: float = 0.85):
     """Fit a classifier fast but reasonably well; pick best validation acc."""
     if len(np.unique(y)) < 2:
         return None
@@ -54,7 +54,7 @@ def _fit_classifier(model_key: str, X: np.ndarray, y: np.ndarray, target_acc: fl
     best_acc = -1.0
 
     if model_key == "random_forest":
-        for n in (120, 200):
+        for n in (200, 300):
             clf = RandomForestClassifier(n_estimators=n, random_state=0)
             clf.fit(Xtr, ytr)
             acc = float(accuracy_score(yva, clf.predict(Xva)))
@@ -65,7 +65,7 @@ def _fit_classifier(model_key: str, X: np.ndarray, y: np.ndarray, target_acc: fl
         return best_model
 
     # neural network
-    for h1, h2, iters in ((48, 24, 300), (64, 32, 400)):
+    for h1, h2, iters in ((64, 32, 500), (96, 48, 700)):
         clf = make_pipeline(
             StandardScaler(),
             MLPClassifier(
@@ -73,7 +73,7 @@ def _fit_classifier(model_key: str, X: np.ndarray, y: np.ndarray, target_acc: fl
                 max_iter=iters,
                 random_state=0,
                 early_stopping=True,
-                n_iter_no_change=12,
+                n_iter_no_change=18,
             ),
         )
         clf.fit(Xtr, ytr)
