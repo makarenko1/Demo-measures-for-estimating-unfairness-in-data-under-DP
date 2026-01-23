@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Upload, HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
 import InteractiveGraph, { BarGraphData } from './InteractiveGraph';
@@ -226,6 +226,13 @@ export default function LeftPanel({
   results: { measures: any[]; models?: any[] } | null;
   onRequestExplanation: (graphData: BarGraphData, title: string, barIndex: number) => Promise<string>;
 }) {
+  const previewRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    // Always show the preview from the top when dataset changes
+    if (previewRef.current) previewRef.current.scrollTop = 0;
+  }, [dataset]);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -264,7 +271,7 @@ export default function LeftPanel({
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-2xl font-extrabold tracking-tight">Parameters Configuration</h2>
-          <p className="mt-2 text-lg text-white/90">
+          <p className="mt-2 text-lg text-white/90 section-instruction">
             Upload a dataset, define criteria, select measures and models, then run to see the results.
           </p>
         </div>
@@ -274,7 +281,7 @@ export default function LeftPanel({
 
       {/* Upload */}
       <div className="space-y-2">
-        <label className="label text-xl font-extrabold text-white">Upload Dataset</label>
+        <label className="label text-xl font-extrabold text-white">Dataset</label>
 
         <div
           className={[
@@ -300,7 +307,7 @@ export default function LeftPanel({
             <Upload className="w-5 h-5 text-neon-cyan" />
             <span className="text-base font-semibold">Click to upload or drag & drop</span>
           </div>
-          <span className="text-base text-white/55">CSV only • New upload overwrites previous</span>
+          <span className="text-base text-white/55 upload-helper">CSV only • New upload overwrites previous</span>
           <input
             ref={fileInputRef}
             type="file"
@@ -357,7 +364,7 @@ export default function LeftPanel({
             {/* preview */}
             <div className="mt-3">
               <div className="text-base font-semibold text-white/80 mb-2">Preview (first rows)</div>
-              <div className="max-h-36 overflow-auto rounded-xl border border-white/10 bg-ink-900/40">
+              <div ref={previewRef} className="max-h-36 overflow-auto rounded-xl border border-white/10 bg-ink-900/40">
                 <table className="min-w-full text-xs">
                   <thead className="sticky top-0 bg-ink-900/70 backdrop-blur">
                     <tr>
@@ -630,7 +637,7 @@ export default function LeftPanel({
       {/* Admin Mode */}
       <div className="mt-6">
         <h3 className="text-xl font-extrabold text-white">Admin Mode</h3>
-        <p className="mt-1 text-base text-white">Displays the non-noisy values to compare to ground truth values.</p>
+        <p className="mt-1 text-base text-white">Display the non-noisy values to compare to ground truth values.</p>
         <div className="mt-4 flex items-start gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
           <input
             type="checkbox"
@@ -648,7 +655,7 @@ export default function LeftPanel({
       {/* Measures */}
       <div className="mt-6">
         <h3 className="text-xl font-extrabold text-white">Measure Estimation</h3>
-        <p className="mt-1 text-base text-white/90">Choose one or more measures for estimating the unfairness.</p>
+        <p className="mt-1 text-base text-white/90 section-instruction">Choose one or more measures for estimating the unfairness.</p>
 
         <div className="mt-4 space-y-4">
           {/* MI Proxy */}
@@ -748,7 +755,7 @@ export default function LeftPanel({
       {results && results.measures.length > 0 && (
         <div className="mt-6">
           <h3 className="text-xl font-extrabold text-white">Results</h3>
-          <p className="mt-1 text-base text-white/90">Histograms of the measures for the chosen criteria sets.</p>
+          <p className="mt-1 text-base text-white/90 section-instruction">Histograms of the measures for the chosen criteria sets.</p>
 
           <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-5">
             {results.measures.map((m) => (
@@ -779,14 +786,14 @@ export default function LeftPanel({
       {/* Models */}
       <div className="mt-6">
         <h3 className="text-xl font-extrabold text-white">Models</h3>
-        <p className="mt-1 text-base text-white/90">Optionally, choose models for verifying the unfairness.</p>
+        <p className="mt-1 text-base text-white/90"><span className="light-black">Choose models for verifying the unfairness.</span></p>
 
         <div className="mt-4 space-y-4">
           {/* Random Forest */}
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
               label="Random Forest"
-              description="Strong baseline, fast training"
+              description="A tree-based classifier that handles tabular features well. We train it and measure how much the predicted positive rate differs between protected groups, optionally within each admissible group. Larger gaps indicate stronger evidence of unfairness under the selected criteria."
               enabled={models.enabled.random_forest}
               onEnabledChange={(v) =>
                 setModels({
@@ -807,7 +814,7 @@ export default function LeftPanel({
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
               label="Neural Network"
-              description="Flexible, expressive model"
+              description="A small feed-forward model, trained with DP-SGD, which can capture non-linear relationships between attributes. If both Random Forest and Neural Network show large group gaps, the unfairness signal is more consistent across model families."
               enabled={models.enabled.neural_network}
               onEnabledChange={(v) =>
                 setModels({
@@ -849,7 +856,7 @@ export default function LeftPanel({
       {results && results.models && results.models.length > 0 && (
         <div className="mt-6">
           <h3 className="text-xl font-extrabold text-white">Results</h3>
-          <p className="mt-1 text-base text-white/90">Histograms of the models for the chosen criteria sets.</p>
+          <p className="mt-1 text-base text-white/90"><span className="light-black">Histograms of the models for the chosen criteria sets.</span></p>
 
           {/* Model histograms, styled exactly like measure histograms */}
           <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-5">

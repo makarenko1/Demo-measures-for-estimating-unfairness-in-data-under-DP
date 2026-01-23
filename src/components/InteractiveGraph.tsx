@@ -10,7 +10,7 @@
  * - Legend showing color scheme (only in admin mode)
  */
 
-import { useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
@@ -54,6 +54,15 @@ export default function InteractiveGraph({
   const [cursor, setCursor] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const [showExplanation, setShowExplanation] = useState(false);
+
+  useEffect(() => {
+    // Prevent stale/duplicate hint portals when opening/closing the explanation modal.
+    setIsChartHovered(false);
+    setHoveredBarIndex(null);
+    setHoveredBarType(null);
+    setSuppressHint(showExplanation);
+  }, [showExplanation]);
+
   const [explanationText, setExplanationText] = useState('');
   const [isLoadingExplanation, setIsLoadingExplanation] = useState(false);
 
@@ -119,9 +128,9 @@ export default function InteractiveGraph({
           }}
           aria-hidden="true"
         >
-          <div className="w-72 rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm">
+          <div className="w-72 rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm info-popover">
             <div className="block font-semibold text-white/95 mb-1">Hint</div>
-            <div className="block text-white/80 leading-relaxed">
+            <div className="block text-white/80 leading-relaxed font-normal">
               Click on either half of the histogram for explanation on unfairness.
             </div>
           </div>
@@ -277,7 +286,7 @@ export default function InteractiveGraph({
               </div>
 
               {/* Category label below the bar */}
-              <div className="text-center text-base text-white/85 mt-2">
+              <div className="text-center text-base text-white/85 mt-2 chart-caption">
                 {cat}
               </div>
             </div>
@@ -289,20 +298,20 @@ export default function InteractiveGraph({
       {showLegend && (
         <div className="mt-6 flex items-center justify-center gap-8">
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-sky-600/70" />
-            <span className="text-sm text-white/85">True Value</span>
+            <div className="w-6 h-6 rounded bg-sky-600/70 legend-swatch" />
+            <span className="text-sm text-white/85 legend-text">True (Criteria set 1)</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-sky-400/70" />
-            <span className="text-sm text-white/85">Noisy Value</span>
+            <div className="w-6 h-6 rounded bg-sky-400/70 legend-swatch" />
+            <span className="text-sm text-white/85 legend-text">Noisy (Criteria set 1)</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-fuchsia-600/70" />
-            <span className="text-sm text-white/85">True Value</span>
+            <div className="w-6 h-6 rounded bg-fuchsia-600/70 legend-swatch" />
+            <span className="text-sm text-white/85 legend-text">True (Criteria set 2)</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-fuchsia-400/70" />
-            <span className="text-sm text-white/85">Noisy Value</span>
+            <div className="w-6 h-6 rounded bg-fuchsia-400/70 legend-swatch" />
+            <span className="text-sm text-white/85 legend-text">Noisy (Criteria set 2)</span>
           </div>
         </div>
       )}
@@ -318,7 +327,7 @@ export default function InteractiveGraph({
                   className="absolute inset-0 bg-black/60"
                   onClick={() => setShowExplanation(false)}
                 />
-                <div className="absolute left-1/2 top-1/2 z-10 w-[min(42rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-ink-950/95 p-6 shadow-glow max-h-[80vh] overflow-auto">
+                <div className="absolute left-1/2 top-1/2 z-10 w-[min(42rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-ink-950/95 p-6 shadow-glow max-h-[80vh] overflow-auto info-popover">
                   <div className="flex items-start justify-between gap-4">
                     <h3 className="text-xl font-extrabold text-white">Explanation</h3>
                     <button

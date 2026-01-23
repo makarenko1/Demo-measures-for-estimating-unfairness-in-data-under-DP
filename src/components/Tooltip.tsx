@@ -44,7 +44,7 @@ export default function Tooltip({
           role="tooltip"
         >
           <span className="block font-semibold text-white/95 mb-1">Info</span>
-          <span className="block text-white/80 leading-relaxed">{label}</span>
+          <span className="block text-white/80 leading-relaxed font-normal">{label}</span>
         </span>
       )}
     </span>

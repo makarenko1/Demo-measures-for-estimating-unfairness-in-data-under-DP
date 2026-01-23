@@ -18,7 +18,7 @@
  * 5. Handle explanation requests from histograms
  */
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import LeftPanel, {
   MeasureKey,
   MeasureConfigState,
@@ -80,6 +80,16 @@ function validateEpsilon(label: string, raw: string): number {
  * - isRunning: Current running operation ("measures", "models", or false)
  */
 export default function App() {
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+
+  // Ensure portals (e.g., hint + explanation popovers rendered into document.body)
+  // inherit the correct theme styling.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.body.classList.remove('theme-dark', 'theme-light');
+    document.body.classList.add(theme === 'dark' ? 'theme-dark' : 'theme-light');
+  }, [theme]);
+
   // Dataset state
   const [dataset, setDataset] = useState<UploadedDataset | null>(null);
   
@@ -302,6 +312,10 @@ export default function App() {
       truth_values: typeof truthValue === 'number' ? [truthValue] : undefined,
     };
 
+    // Include the exact criteria set used for this bar so the backend can populate the LLM prompt.
+    payload.criteria_set = (barIndex === 0 ? criteria1 : criteria2).map((t: any) => (t.c ? [t.a, t.b, t.c] : [t.a, t.b]));
+
+
     // Do NOT require an API key on the frontend.
     // The backend reads OPENAI_API_KEY from backend/.env or the process environment.
 
@@ -310,7 +324,7 @@ export default function App() {
     // a ChatGPT-powered explanation using its own OPENAI_API_KEY.
     if (dataset?.previewRows && dataset.previewRows.length > 0) {
       const unfairTuples: Record<string, any>[] = [];
-      for (let i = 0; i < Math.min(dataset.previewRows.length, 5); i++) {
+      for (let i = 0; i < Math.min(dataset.previewRows.length, 500); i++) {
         const row: Record<string, any> = {};
         dataset.columns.forEach((col, idx) => {
           row[col] = dataset.previewRows[i]?.[idx] ?? '';
@@ -319,6 +333,11 @@ export default function App() {
       }
       if (unfairTuples.length > 0) payload.unfair_tuples = unfairTuples;
     }
+
+    // Provide measure key & criterion description based on the measure title
+    if (title.includes('Repair')) payload.measure_key = 'repair_maxsat';
+    else if (title.includes('Contribution')) payload.measure_key = 'tuple_contribution';
+    else if (title.includes('TVD') || title.includes('Mutual Information')) payload.measure_key = 'mi_proxy_tvd';
 
     // Provide criterion description based on the measure title
     if (title.includes('TVD') || title.includes('Mutual Information')) {
@@ -357,19 +376,55 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-aurora">
-      <div className="min-h-screen bg-ink-950/70">
+    <div className={theme === 'dark' ? 'theme-dark' : 'theme-light'}>
+      <div className={theme === 'dark' ? 'min-h-screen bg-aurora' : 'min-h-screen bg-slate-100'}>
+        <div className={theme === 'dark' ? 'min-h-screen bg-ink-950/70' : 'min-h-screen bg-white'}>
         {/* Header section */}
         <header className="px-6 py-6">
           <div className="mx-auto max-w-7xl">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h1 className="mt-2 text-3xl md:text-4xl font-extrabold tracking-tight text-white">
-                  Measures for estimating unfairness under Differential Privacy
+                <h1 className="mt-2 text-2xl md:text-3xl font-extrabold tracking-tight">
+                  <span className="brand-gradient">EquiPriv</span>
+                  <span className={theme === 'dark' ? 'text-white' : 'text-slate-900'}>
+                    : Measures for estimating unfairness under Differential Privacy
+                  </span>
                 </h1>
-                <p className="mt-2 text-lg text-white/90 max-w-3xl">
+                <p
+                  className={
+                    'mt-2 text-lg max-w-3xl ' +
+                    (theme === 'dark' ? 'text-white/90' : 'text-slate-700')
+                  }
+                >
                   Estimate and verify unfairness in your dataset.
                 </p>
+              </div>
+
+              {/* Theme toggle switch */}
+              <div className="flex items-start justify-end">
+                <button
+                  type="button"
+                  aria-label="Toggle light or dark theme"
+                  onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                  className={
+                    'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-base font-semibold whitespace-nowrap transition ' +
+                    (theme === 'dark'
+                      ? 'border-white/20 bg-white/5 text-white hover:bg-white/10'
+                      : 'border-slate-300 bg-white text-slate-900 shadow-sm hover:bg-slate-50')
+                  }
+                >
+                  <div className="relative inline-flex h-5 w-11 items-center rounded-full bg-black/20">
+                    <span
+                      className={
+                        'inline-block h-4 w-4 rounded-full bg-white shadow transform transition-transform duration-200 ' +
+                        (theme === 'light' ? 'translate-x-6' : 'translate-x-1')
+                      }
+                    />
+                  </div>
+                  <span className="hidden md:inline font-semibold whitespace-nowrap">
+                    {theme === 'dark' ? 'Dark mode' : 'Light mode'}
+                  </span>
+                </button>
               </div>
             </div>
           </div>
@@ -429,6 +484,7 @@ export default function App() {
           message={error ?? undefined}
           onClose={() => setError(null)}
         />
+        </div>
       </div>
     </div>
   );

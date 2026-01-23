@@ -7,6 +7,7 @@ Analyzes problematic tuples to find patterns and common characteristics.
 
 from typing import Optional
 import os
+import random
 
 try:
     from openai import OpenAI
@@ -61,8 +62,8 @@ def analyze_unfair_tuples(
     Returns:
         String explanation of patterns found in unfair tuples
     """
-    # Limit tuples to top_n
-    analyzed_tuples = tuples[:top_n]
+    # We want to consider tuples from *all* fairness criteria before selecting.
+    analyzed_tuples = list(tuples) if tuples else []
 
     # Quick, local "is there meaningful clustering?" heuristic.
     # We look for any single attribute value that dominates the unfair tuples.
@@ -71,11 +72,12 @@ def analyze_unfair_tuples(
     max_prop = 0.0
     try:
         if analyzed_tuples:
-            keys = list(analyzed_tuples[0].keys())
-            n = float(len(analyzed_tuples))
+            analyzed_for_summary = analyzed_tuples[: min(len(analyzed_tuples), 500)]
+            keys = list(analyzed_for_summary[0].keys())
+            n = float(len(analyzed_for_summary))
             for k in keys:
                 counts: dict[str, int] = {}
-                for t in analyzed_tuples:
+                for t in analyzed_for_summary:
                     v = str(t.get(k, ""))
                     counts[v] = counts.get(v, 0) + 1
                 if counts:
@@ -110,7 +112,7 @@ def analyze_unfair_tuples(
             n = float(len(analyzed_tuples))
             for k in keys:
                 counts: dict[str, int] = {}
-                for t in analyzed_tuples:
+                for t in analyzed_for_summary:
                     v = str(t.get(k, ""))
                     counts[v] = counts.get(v, 0) + 1
                 top = sorted(counts.items(), key=lambda x: x[1], reverse=True)[:3]
@@ -126,30 +128,112 @@ def analyze_unfair_tuples(
     for t in analyzed_tuples[:8]:
         sample_lines.append(", ".join([f"{k}={t.get(k)}" for k in list(t.keys())[:10]]))
     sample_text = "\n".join(sample_lines)
-    
-    # Build the prompt for ChatGPT
-    score_text = f"Unfairness score: {score:.4f}" if score is not None else "Unfairness score: (not provided)"
 
-    prompt = f"""
-You are given a set of tuples that contribute most to an unfairness measure.
+    # --- Build the prompt for ChatGPT (EquiPriv) ---
+    # We accept either:
+    #  - scored tuples: each tuple dict may include a numeric 'score' field
+    #  - unscored tuples: no score field (treat all equally likely)
+    #
+    # For repair, callers should pass measure_key='repair_maxsat' and the tuples should be
+    # the symmetric difference D Δ D_R (flagged tuples). In that case we do NOT include
+    # scores (repair's "score" is just the number of flagged tuples).
+    measure_key = str(os.getenv("EQUIPRIV_MEASURE_KEY", ""))  # optional fallback
 
-Dataset size: {dataset_shape[0]} rows, {dataset_shape[1]} columns
-{score_text}
-Fairness criterion (human description): {criteria_description}
+    # Prepare criteria set text (caller may pass in the criteria_description as the set, but prefer explicit list)
+    criteria_set = None
+    if isinstance(criteria_description, dict) and "criteria_set" in criteria_description:
+        # backward-compatible hack: allow passing {"criteria_set": ..., "description": ...}
+        criteria_set = criteria_description.get("criteria_set")
+        criteria_human = criteria_description.get("description", "")
+    else:
+        criteria_human = criteria_description
 
-Aggregate profile of the most contributing tuples (top values per attribute):
-{summaries_text}
+    def _criteria_to_text(cs) -> str:
+        if not cs:
+            return "(not provided)"
+        parts = []
+        for triple in cs:
+            if not triple:
+                continue
+            if len(triple) >= 3 and triple[2]:
+                parts.append(f"{triple[0]} depends {triple[1]}, given {triple[2]}")
+            else:
+                parts.append(f"{triple[0]} depends {triple[1]}")
+        return "; ".join(parts)
 
-Small sample (for context only — do NOT cite or enumerate specific tuples in the answer):
-{sample_text}
+    def _is_number(x) -> bool:
+        try:
+            float(x)
+            return True
+        except Exception:
+            return False
 
-Write EXACTLY ONE paragraph (no lists, no numbering). Use simple English and short sentences. Be concise.
+    # Determine whether tuples are scored
+    scored = False
+    if analyzed_tuples and isinstance(analyzed_tuples[0], dict) and "score" in analyzed_tuples[0]:
+        scored = all(isinstance(t, dict) and _is_number(t.get("score")) for t in analyzed_tuples[: min(50, len(analyzed_tuples))])
 
-Goal: describe the *types* of tuples that contribute to higher unfairness (e.g., combinations of attribute values / groups), without listing specific tuple IDs or quoting many raw rows.
+    # Select up to 500 tuples:
+    max_tuples = int(os.getenv("OPENAI_MAX_TUPLES", "100"))
+    selected = list(tuples) if tuples else []
 
-If the unfairness score is low and you cannot identify meaningful clustering, say explicitly that unfairness is low and there is no meaningful clustering.
-"""
-    
+    if measure_key == "repair_maxsat":
+        # For repair: ignore scores, sample randomly.
+        # Caller should provide only flagged tuples (D Δ D_R).
+        if len(selected) > max_tuples:
+            rng = random.Random(0)
+            selected = rng.sample(selected, max_tuples)
+        # strip any score-like fields
+        cleaned = []
+        for t in selected:
+            if isinstance(t, dict):
+                t2 = {k: v for k, v in t.items() if k not in ("score", "Score", "_score")}
+                cleaned.append(t2)
+        selected = cleaned
+        scored = False
+    else:
+        if scored:
+            # top 500 by score
+            selected = sorted(
+                [t for t in selected if isinstance(t, dict) and _is_number(t.get("score"))],
+                key=lambda d: float(d.get("score")),
+                reverse=True,
+            )[:max_tuples]
+        else:
+            selected = selected[:max_tuples]
+
+    # Format tuples list for the prompt (compact, one tuple per line)
+    tuple_lines: list[str] = []
+    for t in selected:
+        if not isinstance(t, dict):
+            continue
+        items = []
+        # Put score first if present and we're using scores
+        if scored and "score" in t and _is_number(t.get("score")):
+            items.append(f"score={float(t.get('score')):.6g}")
+        for k, v in t.items():
+            if k == "score":
+                continue
+            items.append(f"{k}={v}")
+        tuple_lines.append(", ".join(items))
+
+    tuples_text = "\n".join(tuple_lines) if tuple_lines else "(no tuples provided)"
+
+    prompt = (
+        "Imagine you are a data scientist trying to distinguish unfairness patterns in the data. "
+        "Some measure calculated how unfair are the tuples in a dataset according to some set of (un)fairness criteria, "
+        "such that every one of them is of the form: <column 1> depends <column 2>, given <column 3>. "
+        "If there is a score for each tuple, it means that the measure isn't sure that the tuples cause unfairness, "
+        "and the higher the score, the higher is the suspected unfairness coming from tuples identical to this one. "
+        "If there isn't a score, you can assume that all tuples are equally likely to be unfair. "
+        "Your task is to try to understand why the measure flagged these tuples in the dataset: explain unfairness in the dataset "
+        "by clustering similar tuples together and finding patterns. Write a short but detailed paragraph on your findings. "
+        "Reference the names of the attributes when talking about them. Do not reference or quote any specific tuple or row. Only describe aggregated patterns and clusters. "
+        f"Following is the fairness criteria set: {_criteria_to_text(criteria_set)}. "
+        f"And following is the list of tuples:\n{tuples_text}"
+    )
+
+
     # Use OpenAI (not Anthropic). Prefer the modern Responses API when available,
     # and fall back to chat.completions for older SDKs.
     model = os.getenv("OPENAI_EXPLAIN_MODEL", "gpt-4o-mini")
@@ -222,8 +306,8 @@ def analyze_unfair_tuples_gpt4(
     if not client:
         return "Explanation unavailable: OpenAI API key not provided."
     
-    # Limit tuples to top_n
-    analyzed_tuples = tuples[:top_n]
+    # We want to consider tuples from *all* fairness criteria before selecting.
+    analyzed_tuples = list(tuples) if tuples else []
     
     # Format tuples as readable text
     tuples_text = "\n".join([

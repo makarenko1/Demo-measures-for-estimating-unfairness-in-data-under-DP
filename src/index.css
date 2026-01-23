@@ -32,7 +32,7 @@
   }
   .btn-primary {
     @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-ink-950;
-    background: linear-gradient(90deg, rgba(46,233,255,0.95), rgba(255,79,216,0.9), rgba(124,255,107,0.9));
+    background: linear-gradient(90deg, rgba(14,165,233,0.95), rgba(255,79,216,0.9), rgba(124,255,107,0.9));
     box-shadow: 0 0 0 1px rgba(255,255,255,0.10), 0 18px 50px rgba(0,0,0,0.55);
   }
   .btn-primary:disabled {
@@ -92,7 +92,7 @@
     transform: rotate(45deg);
   }
   .pill {
-    @apply inline-flex items-center gap-2 rounded-full px-3 py-1 text-base font-semibold border border-white/10 bg-white/5 text-white;
+    @apply inline-flex items-center gap-2 rounded-full px-3 py-1 text-sm font-normal border border-white/10 bg-white/5 text-white;
   }
   .divider {
     @apply my-6 h-px w-full bg-white/10;
@@ -100,5 +100,381 @@
   .label {
     /* Used for headings like “Upload Dataset (CSV)” and “Criteria set 1/2”. */
     @apply block text-base font-semibold text-white;
+  }
+}
+
+@layer base {
+  .brand-gradient {
+    background: linear-gradient(
+      90deg,
+      rgba(14,165,233,0.95),
+      rgba(255,79,216,0.9),
+      rgba(168,85,247,0.85)
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    display: inline-block;
+  }
+
+  .theme-dark {
+    @apply bg-ink-950 text-white;
+  }
+
+  .theme-light {
+    @apply bg-white text-slate-900;
+  }
+
+  .theme-light .bg-aurora {
+    background: radial-gradient(
+      circle at top,
+      rgba(56,189,248,0.35),
+      rgba(236,72,153,0.15),
+      rgba(56,189,248,0.05)
+    );
+  }
+
+  .theme-light .bg-ink-950\/70 {
+    background-color: rgba(255,255,255,0.9);
+  }
+
+  .theme-light .bg-ink-900\/40,
+  .theme-light .bg-ink-900\/70,
+  .theme-light .bg-ink-900\/95,
+  .theme-light .bg-slate-900\/40 {
+    background-color: rgba(15,23,42,0.04);
+  }
+
+  .theme-light .border-white\/10,
+  .theme-light .border-white\/15,
+  .theme-light .border-white\/20 {
+    border-color: rgba(15,23,42,0.20);
+  }
+
+  .theme-light .divider {
+    @apply bg-slate-200;
+  }
+
+  /* In light mode, keep the hierarchy: main text stays dark,
+     but anything that was “grey” in dark mode remains grey (just darker). */
+  .theme-light .text-white {
+    color: #0f172a; /* slate-900 */
+  }
+
+  .theme-light .text-white\/95,
+  .theme-light .text-white\/90 {
+    color: #1f2937; /* slate-800-ish */
+  }
+
+  .theme-light .text-white\/85 {
+    color: #0f172a; /* slate-900 (match primary text) */
+  }
+
+  .theme-light .text-white\/80 {
+    color: #334155; /* slate-700 */
+  }
+
+  .theme-light .text-white\/65 {
+    color: #475569; /* slate-600 */
+  }
+
+  .theme-light .muted {
+    @apply text-slate-600;
+  }
+
+  .theme-light .label {
+    @apply text-slate-900;
+  }
+
+  .theme-light .btn-primary {
+    background: linear-gradient(
+      90deg,
+      rgba(14,165,233,0.75),
+      rgba(255,79,216,0.7),
+      rgba(124,255,107,0.7)
+    );
+    box-shadow: 0 0 0 1px rgba(15,23,42,0.06),
+      0 10px 30px rgba(15,23,42,0.18);
+  }
+
+  .theme-light .btn-run {
+    background: linear-gradient(
+      90deg,
+      rgba(255,79,216,0.7),
+      rgba(168,85,247,0.55),
+      rgba(34,211,238,0.45)
+    );
+    box-shadow: 0 0 0 1px rgba(15,23,42,0.06),
+      0 10px 30px rgba(15,23,42,0.18);
+  }
+}
+
+
+@layer utilities {
+  /* Light theme: override Tailwind utility colors (utilities layer wins) */
+  .theme-light .text-white { color: #0f172a !important; } /* slate-900 */
+  .theme-light .text-white\/95,
+  .theme-light .text-white\/90 { color: #1f2937 !important; } /* slate-800 */
+  .theme-light .text-white\/80 { color: #334155 !important; } /* slate-700 */
+  .theme-light .text-white\/65 { color: #475569 !important; } /* slate-600 */
+
+  .theme-light .muted { color: rgb(71 85 105) !important; } /* slate-600 */
+  .theme-light .section-title { color: rgb(30 41 59) !important; } /* slate-800 */
+
+  /* Make “grey borders” actually visible in light theme */
+  .theme-light .border-white\/10,
+  .theme-light .border-white\/15,
+  .theme-light .border-white\/20 { border-color: rgba(15,23,42,0.22) !important; }
+
+  /* Inputs / subtle surfaces */
+  .theme-light .bg-white\/5 { background-color: rgba(15,23,42,0.04) !important; }
+  .theme-light .bg-white\/10 { background-color: rgba(15,23,42,0.06) !important; }
+
+  /* Darker light-blue accent for light theme aurora */
+  .theme-light .bg-aurora {
+    background: radial-gradient(
+      circle at top,
+      rgba(14,165,233,0.55),
+      rgba(236,72,153,0.16),
+      rgba(14,165,233,0.07)
+    ) !important;
+  }
+}
+
+
+@layer utilities {
+  /* Light mode: make control/icon borders clearly grey */
+  .theme-light .cool-check {
+    border-color: rgba(15, 23, 42, 0.35) !important;
+  }
+  .theme-light .cool-check:hover {
+    border-color: rgba(15, 23, 42, 0.45) !important;
+  }
+  .theme-light .cool-check:checked {
+    border-color: rgba(15, 23, 42, 0.55) !important;
+  }
+
+  /* Any components using border-white/* utilities */
+  .theme-light .border-white\/10,
+  .theme-light .border-white\/15,
+  .theme-light .border-white\/20 {
+    border-color: rgba(15, 23, 42, 0.25) !important;
+  }
+}
+
+
+@layer utilities {
+  /* Light mode: any tailwind “text-white*” utilities should not render as white */
+  .theme-light .text-white { color: #0f172a !important; } /* primary text */
+
+  .theme-light .text-white\/95,
+  .theme-light .text-white\/90,
+  .theme-light .text-white\/80,
+  .theme-light .text-white\/70,
+  .theme-light .text-white\/65,
+  .theme-light .text-white\/60,
+  .theme-light .text-white\/50,
+  .theme-light .text-white\/40,
+  .theme-light .text-white\/30 {
+    color: #475569 !important; /* slate-600 secondary */
+  }
+
+  /* Also cover “muted” helper text class */
+  .theme-light .muted { color: #475569 !important; }
+}
+
+
+
+@layer utilities {
+  .theme-light .section-instruction {
+    color: #0f172a !important; /* slate-900 - black */
+  }
+
+  /* CSV helper text grey */
+  .theme-light .upload-helper {
+    color: #475569 !important; /* slate-600 */
+  }
+
+  /* Hint boxes not transparent: remove opacity in light mode for .hint-box (if present) */
+  .theme-light .hint-box {
+    background-color: rgba(247,249,255,1) !important;
+  }
+
+  /* Make blue a bit darker (redundant if previous changes exist) */
+  .brand-gradient, .btn-primary, .btn-run {
+    /* keep as-is; individual gradients adjusted earlier */
+  }
+}
+
+
+@layer utilities {
+  /* Dark mode: make theme switch track slightly lighter */
+  .theme-dark .bg-black\/20 {
+    background-color: rgba(255, 255, 255, 0.18) !important;
+  }
+}
+
+
+
+@layer utilities {
+  /* Light mode: dataset preview text should be black */
+  .theme-light table,
+  .theme-light thead,
+  .theme-light tbody,
+  .theme-light tr,
+  .theme-light th,
+  .theme-light td {
+    color: #0f172a !important; /* slate-900 */
+  }
+}
+
+
+@layer utilities {
+  /* Light mode: column selectors lighter */
+  .theme-light select,
+  .theme-light option {
+    background-color: #f8fafc; /* slate-50 */
+    color: #334155; /* slate-700 */
+    border-color: #cbd5e1; /* slate-300 */
+  }
+}
+
+
+@layer components {
+  /* Smaller, non-bold remove buttons inside criteria pills */
+  .pill button {
+    @apply text-xs font-normal;
+  }
+}
+
+
+@layer utilities {
+  /* Light mode: legend text & swatch outlines */
+  .theme-light .legend-text { color: #0f172a !important; } /* slate-900 */
+  .theme-light .legend-swatch { border: 1px solid #0f172a !important; }
+
+  /* Light mode: make histogram category captions black */
+  .theme-light .chart-caption { color: #0f172a !important; }
+
+  /* Light mode: interactive question mark icon should be dark grey */
+  .theme-light .text-white\/45 { color: #475569 !important; } /* slate-600 */
+
+  /* Light mode: make floating info boxes (Tooltip/Hint/Explain) solid, not transparent */
+  .theme-light .bg-ink-900\/95,
+  .theme-light .bg-ink-950\/95 {
+    background-color: #ffffff !important;
+  }
+  .theme-light .bg-white\/5 {
+    background-color: #f8fafc !important; /* slate-50 */
+  }
+  .theme-light .border-white\/10,
+  .theme-light .border-white\/15,
+  .theme-light .border-white\/20 {
+    border-color: #cbd5e1 !important; /* slate-300 */
+  }
+  .theme-light .shadow-glowSm,
+  .theme-light .shadow-glow {
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12) !important;
+  }
+
+  /* Light mode: less bold bar/legend colors (softer fills) */
+  .theme-light .bg-sky-600\/70 { background-color: rgba(14,165,233,0.45) !important; }
+  .theme-light .bg-sky-400\/70 { background-color: rgba(56,189,248,0.40) !important; }
+  .theme-light .bg-fuchsia-600\/70 { background-color: rgba(217,70,239,0.42) !important; }
+  .theme-light .bg-fuchsia-400\/70 { background-color: rgba(232,121,249,0.38) !important; }
+
+  /* Light mode: ensure info box text is dark */
+  .theme-light [role="tooltip"] { color: #0f172a !important; }
+  .theme-light [role="tooltip"] .text-white\/95,
+  .theme-light [role="tooltip"] .text-white\/90,
+  .theme-light [role="tooltip"] .text-white\/80 { color: #334155 !important; } /* slate-700 */
+}
+
+
+@layer utilities {
+  /* Light mode: hint + explanation + tooltip boxes should look like light theme */
+  .theme-light .bg-ink-900\/95,
+  .theme-light .bg-ink-950\/95 {
+    background-color: #ffffff !important;
+  }
+
+  .theme-light .shadow-glowSm,
+  .theme-light .shadow-glow {
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.15) !important;
+  }
+
+  .theme-light .light-black {
+    color: #0f172a !important; /* slate-900 */
+  }
+
+  /* Legend text black in light mode */
+  .theme-light .legend-text {
+    color: #0f172a !important;
+  }
+}
+
+
+@layer utilities {
+  .theme-light .bg-ink-900\/95,
+  .theme-light .bg-ink-950\/95 {
+    background-color: #ffffff !important;
+  }
+  .theme-light .bg-ink-900\/95 *,
+  .theme-light .bg-ink-950\/95 * {
+    color: #0f172a !important;
+  }
+}
+
+
+@layer utilities {
+  /* Light mode: make hint + explanation match info tooltip styling */
+  .theme-light .info-popover {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+  }
+  .theme-light .info-popover * {
+    color: #0f172a !important;
+  }
+}
+
+
+@layer utilities {
+  /* Light mode: force hint & explanation popups to light theme */
+
+  /* Popup containers */
+  .theme-light .info-popover,
+  .theme-light .bg-ink-900\/95,
+  .theme-light .bg-ink-950\/95 {
+    background-color: #ffffff !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  /* Popup text */
+  .theme-light .info-popover,
+  .theme-light .info-popover *,
+  .theme-light .bg-ink-900\/95 *,
+  .theme-light .bg-ink-950\/95 * {
+    color: #0f172a !important;
+  }
+
+  /* Remove dark overlay behind explanation in light mode */
+  .theme-light .bg-black\/60 {
+    background-color: rgba(15, 23, 42, 0.08) !important;
+  }
+}
+
+
+@layer utilities {
+  /* Light mode: make checked 'vi' indicators lighter */
+  .theme-light .cool-check:checked {
+    background: linear-gradient(
+      135deg,
+      rgba(216,180,254,0.9),
+      rgba(196,181,253,0.9),
+      rgba(186,230,253,0.9)
+    ) !important;
+    box-shadow: 0 0 0 1px rgba(15,23,42,0.08),
+      0 6px 16px rgba(15,23,42,0.12) !important;
   }
 }

@@ -99,10 +99,16 @@ class ExplainRequest(BaseModel):
     truth_values: Optional[list[float]] = None
     # Optional: tuples that contribute to unfairness (for ChatGPT analysis)
     unfair_tuples: Optional[list[dict]] = None
+    # Optional: tuples grouped by fairness criterion (one list per criterion)
+    unfair_tuples_by_criterion: Optional[list[list[dict]]] = None
     # Optional: OpenAI API key for ChatGPT-powered explanations
     openai_api_key: Optional[str] = None
     # Optional: human-readable description of the fairness criterion
     criterion_description: Optional[str] = None
+    # Optional: the exact criteria set used for this bar (list of triples)
+    criteria_set: Optional[list[list[str]]] = None
+    # Optional: measure key (e.g., 'repair_maxsat') to adjust tuple sampling rules
+    measure_key: Optional[str] = None
 
 
 app = FastAPI(title="DP Unfairness Demo Backend")
@@ -369,16 +375,27 @@ def explain(req: ExplainRequest):
     Otherwise:
     - Returns a simple explanation based on which bar has highest value
     """
+    # Combine tuples across all fairness criteria (when provided as groups).
+    combined_tuples = None
+    if req.unfair_tuples_by_criterion:
+        combined_tuples = [t for group in req.unfair_tuples_by_criterion for t in (group or [])]
+    elif req.unfair_tuples:
+        combined_tuples = req.unfair_tuples
+
     # If we have tuples and an API key (either provided in the request or present
     # in the server environment), use ChatGPT for intelligent explanation.
     # Hints/explanations should work even when the key is only set via env.
-    if req.unfair_tuples and (req.openai_api_key or os.getenv("OPENAI_API_KEY")):
+    if combined_tuples and (req.openai_api_key or os.getenv("OPENAI_API_KEY")):
         try:
             criterion_desc = req.criterion_description or "fairness criterion"
+            crit_payload = {"criteria_set": req.criteria_set, "description": criterion_desc} if req.criteria_set else criterion_desc
+            if req.measure_key:
+                os.environ["EQUIPRIV_MEASURE_KEY"] = req.measure_key
+
             explanation = analyze_unfair_tuples(
-                tuples=req.unfair_tuples,
+                tuples=combined_tuples,
                 dataset_shape=(1000, len(req.unfair_tuples[0]) if req.unfair_tuples else 10),  # estimate
-                criteria_description=criterion_desc,
+                criteria_description=crit_payload,
                 # Prefer an explicit key from the request, but fall back to
                 # the server environment (OPENAI_API_KEY) so the frontend never
                 # needs to handle secrets.
