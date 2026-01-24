@@ -10,7 +10,7 @@ export type UploadedDataset = {
   previewRows: string[][]; // up to 5 rows
 };
 
-export type CriteriaTriple = { a: string; b: string; c: string };
+export type CriteriaTriple = { a: string; b: string; c?: string };
 
 export type MeasureKey = 'mi_proxy_tvd' | 'repair_maxsat' | 'tuple_contribution';
 
@@ -113,7 +113,7 @@ async function parseCsv(file: File): Promise<UploadedDataset> {
 
 function formatCriteriaList(items: CriteriaTriple[]): string {
   if (!items.length) return '';
-  return items.map((t) => `"${t.a}" depends on "${t.b}", given "${t.c}"`).join(' ; ');
+  return items.map((t) => (t.c ? `"${t.a}" depends on "${t.b}", given "${t.c}"` : `"${t.a}" depends on "${t.b}"`)).join(' ; ');
 }
 
 function MeasureRow({
@@ -200,7 +200,8 @@ export default function LeftPanel({
   onRunModels,
   canRunMeasures,
   canRunModels,
-  isRunning,
+  runningMeasures,
+  runningModels,
   results,
   onRequestExplanation,
 }: {
@@ -222,7 +223,8 @@ export default function LeftPanel({
   onRunModels: () => void;
   canRunMeasures: boolean;
   canRunModels: boolean;
-  isRunning: "measures" | "models" | false;
+  runningMeasures: boolean;
+  runningModels: boolean;
   results: { measures: any[]; models?: any[] } | null;
   onRequestExplanation: (graphData: BarGraphData, title: string, barIndex: number) => Promise<string>;
 }) {
@@ -463,32 +465,32 @@ export default function LeftPanel({
                   ))}
                 </select>
 
-                <span className="text-white/70">,</span>
-
-                <span className="text-white/70">given</span>
-
-                {/* Column 3 */}
-                <select
-                  className={selectClass}
-                  value={c1Draft.c}
-                  onChange={(e) => setC1Draft({ ...c1Draft, c: e.target.value })}
-                >
-                  <option style={optionStyle} value="">
-                    Column 3
-                  </option>
-                  {columns.map((c) => (
-                    <option style={optionStyle} key={c} value={c}>
-                      {c}
+                <span className="text-white/70 flex items-center gap-2">
+                  (, given
+                  {/* Column 3 (optional) */}
+                  <select
+                    className={selectClass}
+                    value={c1Draft.c}
+                    onChange={(e) => setC1Draft({ ...c1Draft, c: e.target.value })}
+                  >
+                    <option style={optionStyle} value="">
+                      Column 3
                     </option>
-                  ))}
-                </select>
+                    {columns.map((c) => (
+                      <option style={optionStyle} key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  ) - optional
+                </span>
 
                 <button
                   type="button"
                   className="ml-auto btn-secondary"
                   onClick={() => {
-                    if (!c1Draft.a || !c1Draft.b || !c1Draft.c) return;
-                    setCriteria1([...criteria1, c1Draft]);
+                    if (!c1Draft.a || !c1Draft.b) return;
+                    setCriteria1([...criteria1, { ...c1Draft, c: c1Draft.c || undefined }]);
                     setC1Draft({ a: '', b: '', c: '' });
                   }}
                 >
@@ -503,7 +505,7 @@ export default function LeftPanel({
                 <div className="mt-3 flex flex-wrap gap-2">
                   {criteria1.map((t, idx) => (
                     <span key={idx} className="pill">
-                      "{t.a}" depends on "{t.b}", given "{t.c}"
+                      {t.c ? `"${t.a}" depends on "${t.b}", given "${t.c}"` : `"${t.a}" depends on "${t.b}"`}
                       <button
                         type="button"
                         className="ml-1 text-white/60 hover:text-white"
@@ -577,32 +579,32 @@ export default function LeftPanel({
                   ))}
                 </select>
 
-                <span className="text-white/70">,</span>
-
-                <span className="text-white/70">given</span>
-
-                {/* Column 3 */}
-                <select
-                  className={selectClass}
-                  value={c2Draft.c}
-                  onChange={(e) => setC2Draft({ ...c2Draft, c: e.target.value })}
-                >
-                  <option style={optionStyle} value="">
-                    Column 3
-                  </option>
-                  {columns.map((c) => (
-                    <option style={optionStyle} key={c} value={c}>
-                      {c}
+                <span className="text-white/70 flex items-center gap-2">
+                  (, given
+                  {/* Column 3 (optional) */}
+                  <select
+                    className={selectClass}
+                    value={c2Draft.c}
+                    onChange={(e) => setC2Draft({ ...c2Draft, c: e.target.value })}
+                  >
+                    <option style={optionStyle} value="">
+                      Column 3
                     </option>
-                  ))}
-                </select>
+                    {columns.map((c) => (
+                      <option style={optionStyle} key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  ) - optional
+                </span>
 
                 <button
                   type="button"
                   className="ml-auto btn-secondary"
                   onClick={() => {
-                    if (!c2Draft.a || !c2Draft.b || !c2Draft.c) return;
-                    setCriteria2([...criteria2, c2Draft]);
+                    if (!c2Draft.a || !c2Draft.b) return;
+                    setCriteria2([...criteria2, { ...c2Draft, c: c2Draft.c || undefined }]);
                     setC2Draft({ a: '', b: '', c: '' });
                   }}
                 >
@@ -617,7 +619,7 @@ export default function LeftPanel({
                 <div className="mt-3 flex flex-wrap gap-2">
                   {criteria2.map((t, idx) => (
                     <span key={idx} className="pill">
-                      "{t.a}" depends on "{t.b}", given "{t.c}"
+                      {t.c ? `"${t.a}" depends on "${t.b}", given "${t.c}"` : `"${t.a}" depends on "${t.b}"`}
                       <button
                         type="button"
                         className="ml-1 text-white/60 hover:text-white"
@@ -737,14 +739,14 @@ export default function LeftPanel({
         <button
           type="button"
           className="btn-run w-full"
-          disabled={(!canRunMeasures && !isRunning) || false}
-          onClick={isRunning === "measures" ? onStopMeasures : onRunMeasures}
-          title={!canRunMeasures && !isRunning ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
+          disabled={(!canRunMeasures && !runningMeasures) || false}
+          onClick={runningMeasures ? onStopMeasures : onRunMeasures}
+          title={!canRunMeasures && !runningMeasures ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
         >
-          <PlayIcon spinning={isRunning === "measures"} />
-          {isRunning === "measures" ? 'Stop Measures' : 'Run Measures'}
+          <PlayIcon spinning={runningMeasures} />
+          {runningMeasures ? 'Stop Measures' : 'Run Measures'}
         </button>
-        {!canRunMeasures && !isRunning && (
+        {!canRunMeasures && !runningMeasures && (
           <p className="mt-2 text-xs text-white/55">
             Tip: upload a CSV, add at least one criterion to each set, and enable at least one measure.
           </p>
@@ -754,8 +756,16 @@ export default function LeftPanel({
       {/* Measures Results */}
       {results && results.measures.length > 0 && (
         <div className="mt-6">
-          <h3 className="text-xl font-extrabold text-white">Results</h3>
-          <p className="mt-1 text-base text-white/90 section-instruction">Histograms of the measures for the chosen criteria sets.</p>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-extrabold tracking-tight">Results</h2>
+              <p className="mt-2 text-lg text-white/90 section-instruction">
+                Histograms of the measures for the chosen criteria sets.
+              </p>
+            </div>
+          </div>
+
+          <div className="divider" />
 
           <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-5">
             {results.measures.map((m) => (
@@ -838,12 +848,12 @@ export default function LeftPanel({
         <button
           type="button"
           className="btn-run w-full"
-          disabled={!canRunModels || isRunning !== false}
+          disabled={!canRunModels || runningModels}
           onClick={onRunModels}
           title={!canRunModels ? 'Upload dataset, add criteria, and enable at least one model' : undefined}
         >
-          <PlayIcon spinning={isRunning === "models"} />
-          {isRunning === "models" ? 'Running Models…' : 'Run Models'}
+          <PlayIcon spinning={runningModels} />
+          {runningModels ? 'Running Models…' : 'Run Models'}
         </button>
         {!canRunModels && (
           <p className="mt-2 text-xs text-white/55">
@@ -855,8 +865,16 @@ export default function LeftPanel({
       {/* Models Results */}
       {results && results.models && results.models.length > 0 && (
         <div className="mt-6">
-          <h3 className="text-xl font-extrabold text-white">Results</h3>
-          <p className="mt-1 text-base text-white/90"><span className="light-black">Histograms of the models for the chosen criteria sets.</span></p>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-extrabold tracking-tight">Results</h2>
+              <p className="mt-2 text-lg text-white/90 section-instruction">
+                Histograms of the models for the chosen criteria sets.
+              </p>
+            </div>
+          </div>
+
+          <div className="divider" />
 
           {/* Model histograms, styled exactly like measure histograms */}
           <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-5">

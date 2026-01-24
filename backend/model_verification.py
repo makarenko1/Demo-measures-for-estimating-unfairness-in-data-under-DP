@@ -105,7 +105,7 @@ def _dp_gap(y_pred: np.ndarray, s: np.ndarray, a: Optional[np.ndarray]) -> float
 def _train_dp_rf(X: np.ndarray, y: np.ndarray, epsilon: float) -> DPRandomForestClassifier:
     """DP RandomForest with EXACT hyperparameters from user's main.py."""
     clf = DPRandomForestClassifier(
-        n_estimators=20,
+        n_estimators=15,
         max_depth=15,
         shuffle=True,
         classes=[0, 1],
@@ -154,7 +154,7 @@ def _train_dp_nn(
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.SGD(model.parameters(), lr=0.05, momentum=0.9)
 
-    epochs = 150
+    epochs = 80
     if epsilon is not None:
         max_grad_norm = 1.0
         target_epsilon = float(epsilon)
@@ -218,12 +218,28 @@ def _verify_one_model(
         unique_labels, counts = np.unique(y, return_counts=True)
         stratify_arg = None if (len(unique_labels) <= 1 or counts.min() < 2) else y
 
-        if model_key == "random_forest":
-            X_train, X_test, y_train, y_test, s_train, s_test, a_train, a_test = train_test_split(
-                X_scaled, y, s, a,
-                test_size=0.3,
+        # Important: train_test_split cannot accept None arrays. When the admissible
+        # attribute isn't provided, we split only (X, y, s) and keep a_* = None.
+        if a is None:
+            X_train, X_test, y_train, y_test, s_train, s_test = train_test_split(
+                X_scaled,
+                y,
+                s,
+                test_size=0.3 if model_key == "random_forest" else 0.15,
                 stratify=stratify_arg,
             )
+            a_train, a_test = None, None
+        else:
+            X_train, X_test, y_train, y_test, s_train, s_test, a_train, a_test = train_test_split(
+                X_scaled,
+                y,
+                s,
+                a,
+                test_size=0.3 if model_key == "random_forest" else 0.15,
+                stratify=stratify_arg,
+            )
+
+        if model_key == "random_forest":
             # RF is trained on train split and evaluated on test split for y_pred
             if epsilon is None:
                 # diffprivlib RF still works with a huge epsilon; but for "truth" we use sklearn-like behavior:
@@ -238,11 +254,6 @@ def _verify_one_model(
 
         else:
             # NN uses encoded labels in main.py; here we ensure y is 0/1 already.
-            X_train, X_test, y_train, y_test, s_train, s_test, a_train, a_test = train_test_split(
-                X_scaled, y, s, a,
-                test_size=0.15,
-                stratify=stratify_arg,
-            )
             y_pred = _train_dp_nn(X_train, y_train, X_test, y_test, epsilon)
             gaps.append(_dp_gap(y_pred, s_test, a_test))
 

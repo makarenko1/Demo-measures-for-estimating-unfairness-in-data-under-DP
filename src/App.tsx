@@ -126,8 +126,11 @@ export default function App() {
   // Results from backend calculations
   const [results, setResults] = useState<Results | null>(null);
   
-  // Track which operation is currently running
-  const [isRunning, setIsRunning] = useState<"measures" | "models" | false>(false);
+  // Track which operations are currently running (measures and models can run concurrently)
+  const [isRunning, setIsRunning] = useState<{ measures: boolean; models: boolean }>({
+    measures: false,
+    models: false,
+  });
 
   // Error modal state
   const [error, setError] = useState<string | null>(null);
@@ -162,7 +165,7 @@ export default function App() {
    * - Updates results on success as they arrive
    */
   const handleRunMeasures = async () => {
-    if (isRunning) return;
+    if (isRunning.measures) return;
 
     if (!dataset) throw new Error("Please upload a CSV dataset first.");
     if (criteria1.length === 0 || criteria2.length === 0)
@@ -186,7 +189,7 @@ export default function App() {
       throw new Error("k value must be at least 1.");
     }
 
-    setIsRunning("measures");
+    setIsRunning((prev) => ({ ...prev, measures: true }));
     
     // Create abort controller for this run
     abortControllerRef.current = new AbortController();
@@ -226,7 +229,7 @@ export default function App() {
         abortControllerRef.current.signal
       );
     } finally {
-      setIsRunning(false);
+      setIsRunning((prev) => ({ ...prev, measures: false }));
       abortControllerRef.current = null;
     }
   };
@@ -238,13 +241,14 @@ export default function App() {
   const handleStopMeasures = () => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
-      setIsRunning(false);
+      setIsRunning((prev) => ({ ...prev, measures: false }));
       abortControllerRef.current = null;
     }
   };
 
   const handleRunModels = async () => {
-    if (isRunning) return;
+    // Allow running models while measures are running; only block if models are already running.
+    if (isRunning.models) return;
 
     if (!dataset) throw new Error("Please upload a CSV dataset first.");
     if (criteria1.length === 0 || criteria2.length === 0)
@@ -260,7 +264,7 @@ export default function App() {
       );
     }
 
-    setIsRunning("models");
+    setIsRunning((prev) => ({ ...prev, models: true }));
     try {
       const csv_text = await dataset.file.text();
 
@@ -285,7 +289,7 @@ export default function App() {
         } as Results;
       });
     } finally {
-      setIsRunning(false);
+      setIsRunning((prev) => ({ ...prev, models: false }));
     }
   };
 
@@ -450,14 +454,15 @@ export default function App() {
                 setModels={setModels}
                 canRunMeasures={canRunMeasures}
                 canRunModels={canRunModels}
-                isRunning={isRunning}
+                runningMeasures={isRunning.measures}
+                runningModels={isRunning.models}
                 results={results}
                 onRunMeasures={async () => {
                   try {
                     await handleRunMeasures();
                   } catch (e: any) {
                     setError(e?.message ?? "Run failed");
-                    setIsRunning(false);
+                    setIsRunning((prev) => ({ ...prev, measures: false }));
                   }
                 }}
                 onStopMeasures={handleStopMeasures}
@@ -466,7 +471,7 @@ export default function App() {
                     await handleRunModels();
                   } catch (e: any) {
                     setError(e?.message ?? "Run failed");
-                    setIsRunning(false);
+                    setIsRunning((prev) => ({ ...prev, models: false }));
                   }
                 }}
                 onRequestExplanation={handleRequestExplanation}

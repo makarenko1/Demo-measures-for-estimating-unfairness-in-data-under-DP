@@ -85,19 +85,53 @@ export function apiRun(payload: unknown) {
     }
 
     const text = await res.text();
-    // NDJSON: parse the last non-empty line.
-    const lines = text
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0);
-    if (lines.length === 0) {
-      throw new Error('Empty response from backend');
+
+    // /api/run returns NDJSON (one JSON object per line). In some environments
+    // it's possible to receive partial/extra lines; be tolerant and pick the
+    // last *successfully parsed* JSON object.
+    const rawLines = text.split('\n');
+    let lastObj: any = null;
+    let sawAnyLine = false;
+
+    for (const raw of rawLines) {
+      const line = raw.trim();
+      if (!line) continue;
+      sawAnyLine = true;
+      try {
+        const obj: any = JSON.parse(line);
+        // Backend may encode failures inside an "error" field while still returning HTTP 200.
+        if (obj && typeof obj.error === 'string' && obj.error.trim().length > 0) {
+          const err: any = new Error(obj.error);
+          // Mark so we don't accidentally swallow it in the catch below.
+          err.__ndjsonBackendError = true;
+          throw err;
+        }
+        lastObj = obj;
+      } catch (e: any) {
+        // If the backend explicitly signaled an error, surface it.
+        if (e?.__ndjsonBackendError) throw e;
+
+        // Otherwise, ignore parse errors for intermediate/partial lines; we'll fall back below
+        // if nothing parsed.
+      }
     }
+
+    if (lastObj !== null) return lastObj;
+    if (!sawAnyLine) throw new Error('Empty response from backend');
+
+    // Fallback: maybe the backend returned a single JSON object (not NDJSON).
     try {
-      return JSON.parse(lines[lines.length - 1]);
-    } catch (e) {
-      // As a fallback, try parsing the entire body as JSON.
-      return JSON.parse(text);
+      const obj: any = JSON.parse(text.trim());
+      if (obj && typeof obj.error === 'string' && obj.error.trim().length > 0) {
+        throw new Error(obj.error);
+      }
+      return obj;
+    } catch (e: any) {
+      // Surface a helpful message that includes a small preview.
+      const preview = text.trim().slice(0, 400);
+      throw new Error(
+        `Failed to parse backend response. First 400 chars:\n${preview}\n\nOriginal error: ${e?.message ?? e}`
+      );
     }
   })();
 }
@@ -184,9 +218,16 @@ export async function apiRunStreaming(
         const line = lines[i].trim();
         if (line) {
           try {
-            const data = JSON.parse(line);
+            const data: any = JSON.parse(line);
+            if (data && typeof data.error === 'string' && data.error.trim().length > 0) {
+              throw new Error(data.error);
+            }
             onUpdate(data);
-          } catch (e) {
+          } catch (e: any) {
+            // If the backend signaled an error (we throw above), bubble it up to the caller.
+            if (e instanceof Error) {
+              throw e;
+            }
             console.error('Failed to parse streaming response:', line, e);
           }
         }
@@ -199,9 +240,15 @@ export async function apiRunStreaming(
     // Process any remaining data in buffer
     if (buffer.trim()) {
       try {
-        const data = JSON.parse(buffer);
+        const data: any = JSON.parse(buffer);
+        if (data && typeof data.error === 'string' && data.error.trim().length > 0) {
+          throw new Error(data.error);
+        }
         onUpdate(data);
-      } catch (e) {
+      } catch (e: any) {
+        if (e instanceof Error) {
+          throw e;
+        }
         console.error('Failed to parse final streaming response:', buffer, e);
       }
     }
