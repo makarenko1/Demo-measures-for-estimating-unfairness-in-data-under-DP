@@ -2,8 +2,15 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
+import os
+import hashlib
+import re
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
+
+import joblib
 
 from sklearn.metrics import accuracy_score
 from sklearn.model_selection import train_test_split
@@ -17,6 +24,81 @@ import torch
 from opacus import PrivacyEngine
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
+
+
+
+def _model_cache_dir() -> Path:
+    """Directory for cached/pretrained models."""
+    # Default to <repo>/backend/model_cache
+    return Path(os.environ.get("MODEL_CACHE_DIR", Path(__file__).resolve().parent / "model_cache")).resolve()
+
+
+_WINDOWS_RESERVED = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def _safe_stem(name: str, *, max_len: int = 120) -> str:
+    """Make a filesystem-safe stem across OSes (esp. Windows)."""
+    base = os.path.basename(name).strip().replace(" ", "_")
+    if "." in base:
+        base = base.rsplit(".", 1)[0]
+
+    # Replace illegal filename chars and control chars
+    base = re.sub(r'[<>:"/\\|?*\x00-\x1F]', "_", base)
+    base = re.sub(r"_+", "_", base).strip("._ ")
+
+    if not base:
+        base = "untitled"
+
+    if base.upper() in _WINDOWS_RESERVED:
+        base = f"_{base}"
+
+    if len(base) > max_len:
+        base = base[:max_len].rstrip("._ ")
+
+    base = base.rstrip(" .")
+    return base or "untitled"
+
+
+def _cache_paths(dataset_filename: str, label_col: str) -> tuple[Path, Path]:
+    """Return (rf_path, nn_path) for a given dataset filename stem and label column.
+
+    Training features depend on the chosen label column (X is all columns except label),
+    so caches are stored per-label.
+    """
+    stem = _safe_stem(dataset_filename)
+    lbl = _safe_stem(label_col)
+    d = _model_cache_dir()
+    return (
+        d / f"{stem}_random_forest__label={lbl}.joblib",
+        d / f"{stem}_neural_network__label={lbl}.pt",
+    )
+
+
+def _try_load_cached_rf(dataset_filename: str, label_col: str):
+    rf_path, _ = _cache_paths(dataset_filename, label_col)
+    if rf_path.exists():
+        obj = joblib.load(rf_path)
+        # expected: {"scaler": scaler, "model": clf}
+        if isinstance(obj, dict) and "model" in obj and "scaler" in obj:
+            return obj["scaler"], obj["model"]
+    return None, None
+
+
+def _try_load_cached_nn(dataset_filename: str, label_col: str):
+    _, nn_path = _cache_paths(dataset_filename, label_col)
+    if nn_path.exists():
+        obj = torch.load(nn_path, map_location="cpu")
+        # expected: {"scaler": scaler, "state_dict": ..., "input_dim": int}
+        if isinstance(obj, dict) and "state_dict" in obj and "scaler" in obj and "input_dim" in obj:
+            return obj["scaler"], obj["state_dict"], int(obj["input_dim"])
+    return None, None, None
 
 
 def _to_binary_series(s: pd.Series) -> np.ndarray:
@@ -115,14 +197,46 @@ def _train_dp_rf(X: np.ndarray, y: np.ndarray, epsilon: float) -> DPRandomForest
     return clf
 
 
+
+def _make_nn_model(input_dim: int, d_hidden: int = 32, num_classes: int = 2) -> nn.Module:
+    """Create the small feed-forward network used for DP-SGD verification."""
+    class SimpleNN(nn.Module):
+        def __init__(self, d_in: int, d_hidden: int = 32, num_classes: int = 2):
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Linear(d_in, d_hidden),
+                nn.ReLU(),
+                nn.Linear(d_hidden, num_classes),
+            )
+
+        def forward(self, x):
+            return self.net(x)
+
+    return SimpleNN(input_dim, d_hidden=d_hidden, num_classes=num_classes)
+
+def _predict_nn_from_state(X: np.ndarray, state_dict: dict, input_dim: int) -> np.ndarray:
+    """Run inference using a saved NN state_dict (no training)."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = _make_nn_model(int(input_dim), d_hidden=32, num_classes=2).to(device)
+    model.load_state_dict(state_dict)
+    model.eval()
+    X_t = torch.tensor(X, dtype=torch.float32).to(device)
+    with torch.no_grad():
+        logits = model(X_t)
+        return torch.argmax(logits, dim=1).cpu().numpy()
+
+
 def _train_dp_nn(
     X_train: np.ndarray,
     y_train: np.ndarray,
     X_test: np.ndarray,
     y_test: np.ndarray,
     epsilon: Optional[float],
+    *,
+    init_state_dict: Optional[dict] = None,
 ) -> np.ndarray:
     """DP-SGD NN with Opacus parameters exactly as main.py.
+    If init_state_dict is provided, initializes weights from it before training.
     Returns y_pred for X_test.
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -138,19 +252,14 @@ def _train_dp_nn(
 
     input_dim = X_train.shape[1]
 
-    class SimpleNN(nn.Module):
-        def __init__(self, d_in: int, d_hidden: int = 32, num_classes: int = 2):
-            super().__init__()
-            self.net = nn.Sequential(
-                nn.Linear(d_in, d_hidden),
-                nn.ReLU(),
-                nn.Linear(d_hidden, num_classes),
-            )
+    model = _make_nn_model(input_dim, d_hidden=32, num_classes=2).to(device)
+    if init_state_dict is not None:
+        try:
+            model.load_state_dict(init_state_dict)
+        except Exception:
+            # If shape mismatch, ignore and train from scratch
+            pass
 
-        def forward(self, x):
-            return self.net(x)
-
-    model = SimpleNN(input_dim, d_hidden=32, num_classes=2).to(device)
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.SGD(model.parameters(), lr=0.05, momentum=0.9)
 
@@ -193,6 +302,7 @@ def _verify_one_model(
     criteria: list[list[str]],
     model_key: str,
     epsilon: Optional[float] = None,
+    dataset_filename: str = "",
 ) -> float:
     gaps: List[float] = []
 
@@ -210,9 +320,22 @@ def _verify_one_model(
         if X.size == 0 or len(y) < 10:
             continue
 
-        # MinMax scaling (as in main.py)
-        scaler = MinMaxScaler()
-        X_scaled = scaler.fit_transform(X)
+        # MinMax scaling (as in main.py). If epsilon==10 and a cached model exists for this dataset,
+        # load its scaler+weights instead of training from scratch.
+        cached_scaler = None
+        cached_rf = None
+        cached_nn_state = None
+        cached_nn_input_dim = None
+
+        use_cache = (epsilon is not None and float(epsilon) == 10.0 and bool(dataset_filename))
+        if use_cache:
+            if model_key == "random_forest":
+                cached_scaler, cached_rf = _try_load_cached_rf(dataset_filename, label)
+            else:
+                cached_scaler, cached_nn_state, cached_nn_input_dim = _try_load_cached_nn(dataset_filename, label)
+
+        scaler = cached_scaler if cached_scaler is not None else MinMaxScaler()
+        X_scaled = scaler.fit_transform(X) if cached_scaler is None else scaler.transform(X)
 
         # train/test split parameters match main.py per-model
         unique_labels, counts = np.unique(y, return_counts=True)
@@ -247,14 +370,18 @@ def _verify_one_model(
                 eps_use = 1e9
             else:
                 eps_use = float(epsilon)
-            clf = _train_dp_rf(X_train, y_train, eps_use)
+            clf = cached_rf if cached_rf is not None else _train_dp_rf(X_train, y_train, eps_use)
             y_pred = clf.predict(X_test)
 
             gaps.append(_dp_gap(y_pred, s_test, a_test))
 
         else:
             # NN uses encoded labels in main.py; here we ensure y is 0/1 already.
-            y_pred = _train_dp_nn(X_train, y_train, X_test, y_test, epsilon)
+            if use_cache and cached_nn_state is not None and cached_nn_input_dim is not None and int(cached_nn_input_dim) == int(X_train.shape[1]):
+                # Use cached weights directly (no retraining).
+                y_pred = _predict_nn_from_state(X_test, cached_nn_state, int(cached_nn_input_dim))
+            else:
+                y_pred = _train_dp_nn(X_train, y_train, X_test, y_test, epsilon)
             gaps.append(_dp_gap(y_pred, s_test, a_test))
 
     return float(np.mean(gaps)) if gaps else 0.0
@@ -267,6 +394,7 @@ def verify_models_for_criteria_sets(
     models: list[str],
     model_eps: Optional[dict[str, float]] = None,
     compare_to_truth: bool = False,
+    dataset_filename: str = "",
 ) -> list[dict]:
     out: list[dict] = []
 
@@ -274,14 +402,14 @@ def verify_models_for_criteria_sets(
         title = "Random Forest" if m == "random_forest" else "Neural Network"
         eps = (model_eps or {}).get(m)
 
-        noisy1 = _verify_one_model(df_full, criteria_set1, m, epsilon=eps)
-        noisy2 = _verify_one_model(df_full, criteria_set2, m, epsilon=eps)
+        noisy1 = _verify_one_model(df_full, criteria_set1, m, epsilon=eps, dataset_filename=dataset_filename)
+        noisy2 = _verify_one_model(df_full, criteria_set2, m, epsilon=eps, dataset_filename=dataset_filename)
         values = [max(0.0, noisy1), max(0.0, noisy2)]
 
         true_values = None
         if compare_to_truth:
-            t1 = _verify_one_model(df_full, criteria_set1, m, epsilon=None)
-            t2 = _verify_one_model(df_full, criteria_set2, m, epsilon=None)
+            t1 = _verify_one_model(df_full, criteria_set1, m, epsilon=None, dataset_filename=dataset_filename)
+            t2 = _verify_one_model(df_full, criteria_set2, m, epsilon=None, dataset_filename=dataset_filename)
             true_values = [max(0.0, t1), max(0.0, t2)]
 
         out.append(

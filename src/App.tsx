@@ -396,11 +396,11 @@ export default function App() {
                 </h1>
                 <p
                   className={
-                    'mt-2 text-lg max-w-3xl ' +
+                    'mt-2 text-lg w-full text-justify ' +
                     (theme === 'dark' ? 'text-white/90' : 'text-slate-700')
                   }
                 >
-                  Estimate and verify unfairness in your dataset.
+                  <span className="text-white/65">Estimate and verify unfairness in your dataset. Upload a dataset, define criteria, select measures and models, then run to see the results.</span>
                 </p>
               </div>
 
@@ -425,7 +425,7 @@ export default function App() {
                       }
                     />
                   </div>
-                  <span className="hidden md:inline font-semibold whitespace-nowrap">
+                  <span className="hidden md:inline text-lg font-semibold whitespace-nowrap">
                     {theme === 'dark' ? 'Dark mode' : 'Light mode'}
                   </span>
                 </button>

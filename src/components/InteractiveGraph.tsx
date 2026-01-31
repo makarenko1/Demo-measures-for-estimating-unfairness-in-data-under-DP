@@ -38,6 +38,7 @@ export default function InteractiveGraph({
   onRequestExplanation,
   interactive = false,
   suppressLegend = false,
+  criteriaPopovers,
 }: {
   title: string;
   data: BarGraphData;
@@ -45,6 +46,7 @@ export default function InteractiveGraph({
   onRequestExplanation: (data: BarGraphData, title: string, barIndex: number) => Promise<string>;
   interactive?: boolean;
   suppressLegend?: boolean;
+  criteriaPopovers?: Record<string, string>;
 }) {
   const showLegend = showGroundTruth && !suppressLegend;
   const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null);
@@ -53,6 +55,8 @@ export default function InteractiveGraph({
   const [suppressHint, setSuppressHint] = useState(false);
   const [cursor, setCursor] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
+  const [hoveredCaption, setHoveredCaption] = useState<string | null>(null);
+
   const [showExplanation, setShowExplanation] = useState(false);
 
   useEffect(() => {
@@ -60,6 +64,7 @@ export default function InteractiveGraph({
     setIsChartHovered(false);
     setHoveredBarIndex(null);
     setHoveredBarType(null);
+    setHoveredCaption(null);
     setSuppressHint(showExplanation);
   }, [showExplanation]);
 
@@ -119,6 +124,10 @@ export default function InteractiveGraph({
   // Render it in a portal (document.body) so it can't be clipped by overflow/stacking contexts.
   const showHoverHint = isChartHovered && !showExplanation && !suppressHint;
 
+  const criteriaText = hoveredCaption ? (criteriaPopovers?.[hoveredCaption] ?? '') : '';
+  const showCriteriaPopover =
+    !!hoveredCaption && criteriaText.trim().length > 0 && isChartHovered && !showExplanation;
+
   const hintNode = showHoverHint && typeof document !== 'undefined'
     ? createPortal(
         <div
@@ -132,6 +141,24 @@ export default function InteractiveGraph({
             <div className="block font-semibold text-white/95 mb-1">Hint</div>
             <div className="block text-white/80 leading-relaxed font-normal">
               Click on either half of the histogram for explanation on unfairness.
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  const criteriaNode = showCriteriaPopover && typeof document !== 'undefined'
+    ? createPortal(
+        <div
+          className="fixed z-[9999] pointer-events-none left-0 top-0"
+          style={{ transform: `translate(${cursor.x + 12}px, ${cursor.y + 12}px)` }}
+          aria-hidden="true"
+        >
+          <div className="w-[min(26rem,calc(100vw-2rem))] rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm info-popover">
+            <div className="block font-semibold text-white/95 mb-1">{hoveredCaption}</div>
+            <div className="block text-white/80 leading-relaxed font-normal whitespace-pre-wrap">
+              {criteriaText}
             </div>
           </div>
         </div>,
@@ -161,6 +188,7 @@ export default function InteractiveGraph({
     >
       {/* Floating hover hint near cursor (styled like the ? tooltips) */}
       {hintNode}
+      {criteriaNode}
       {/* Title row (centered). If title is empty, omit the header. */}
       {title?.trim?.() ? (
         <div className="relative flex items-start justify-center gap-4">
@@ -177,7 +205,7 @@ export default function InteractiveGraph({
             >
               <span className="text-sm font-semibold">Interactive</span>
               <Tooltip label="The histogram is updated as Repair MaxSAT Proxy is being calculated.">
-                <HelpCircle className="w-4 h-4 text-white/45" />
+                <HelpCircle className="w-5 h-5 text-white/45" />
               </Tooltip>
             </div>
           )}
@@ -286,7 +314,31 @@ export default function InteractiveGraph({
               </div>
 
               {/* Category label below the bar */}
-              <div className="text-center text-base text-white/85 mt-2 chart-caption">
+              <div
+                className="text-center text-base text-white/85 mt-2 chart-caption"
+                onMouseEnter={() => {
+                  if (criteriaPopovers?.[cat]) {
+                    setHoveredCaption(cat);
+                    setSuppressHint(true);
+                  }
+                }}
+                onMouseLeave={() => {
+                  setHoveredCaption(null);
+                  setSuppressHint(false);
+                }}
+                onPointerEnter={() => {
+                  if (criteriaPopovers?.[cat]) {
+                    setHoveredCaption(cat);
+                    setSuppressHint(true);
+                  }
+                }}
+                onPointerLeave={() => {
+                  setHoveredCaption(null);
+                  setSuppressHint(false);
+                }}
+                onMouseMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
+                onPointerMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
+              >
                 {cat}
               </div>
             </div>

@@ -61,7 +61,7 @@ class CriteriaTriple(BaseModel):
     - b: Response/outcome attribute (e.g., "hired")
     - c: Optional admissible set (attributes we can condition on, e.g., "education")
     
-    Format representation: "a" depends on "b", given "c"
+    Format representation: "a" independent of "b", given "c"
     """
     a: str          # Protected attribute
     b: str          # Response attribute
@@ -77,6 +77,8 @@ class MeasureRequest(BaseModel):
 
 class RunRequest(BaseModel):
     csv_text: str
+    # Optional: original dataset filename (used for loading cached/pretrained model weights)
+    dataset_filename: str = ""
     criteria1: list[CriteriaTriple]
     criteria2: list[CriteriaTriple]
     measures: list[MeasureRequest]
@@ -349,6 +351,7 @@ def run(req: RunRequest, request: Request):
                     models=list(req.models),
                     model_eps=req.model_eps,
                     compare_to_truth=req.compare_to_truth,
+                    dataset_filename=req.dataset_filename,
                 )
 
             # Final results with models

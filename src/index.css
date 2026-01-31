@@ -8,6 +8,7 @@
   }
   body {
     @apply bg-ink-950 text-white antialiased;
+    font-size: 17px;
   }
   ::selection {
     background: rgba(99,102,241,0.35);
@@ -30,6 +31,11 @@
   .input {
     @apply w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60;
   }
+
+  /* Criteria builder <select> elements */
+  .criteria-select {
+    @apply px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20;
+  }
   .btn-primary {
     @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-ink-950;
     background: linear-gradient(90deg, rgba(14,165,233,0.95), rgba(255,79,216,0.9), rgba(124,255,107,0.9));
@@ -39,10 +45,10 @@
     @apply opacity-50 cursor-not-allowed;
   }
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-white border border-white/10 bg-white/5 hover:bg-white/10;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-lg text-white border border-white/10 bg-white/5 hover:bg-white/10;
   }
   .btn-run {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-white border border-white/10;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-xl text-white border border-white/10;
     background: linear-gradient(90deg, rgba(255,79,216,0.75), rgba(168,85,247,0.55), rgba(34,211,238,0.45));
     box-shadow: 0 0 0 1px rgba(255,255,255,0.10), 0 18px 50px rgba(0,0,0,0.45);
   }
@@ -217,6 +223,13 @@
   .theme-light .text-white\/90 { color: #1f2937 !important; } /* slate-800 */
   .theme-light .text-white\/80 { color: #334155 !important; } /* slate-700 */
   .theme-light .text-white\/65 { color: #475569 !important; } /* slate-600 */
+
+  /* Criteria builder menus should be white in light mode */
+  .theme-light .criteria-select {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important; /* slate-300 */
+  }
 
   .theme-light .muted { color: rgb(71 85 105) !important; } /* slate-600 */
   .theme-light .section-title { color: rgb(30 41 59) !important; } /* slate-800 */
@@ -476,5 +489,15 @@
     ) !important;
     box-shadow: 0 0 0 1px rgba(15,23,42,0.08),
       0 6px 16px rgba(15,23,42,0.12) !important;
+  }
+}
+
+
+@layer utilities {
+  /* Bigger text inside all popups / tooltips / explanation boxes */
+  [role="tooltip"],
+  .info-popover {
+    font-size: 1.05rem;
+    line-height: 1.6;
   }
 }

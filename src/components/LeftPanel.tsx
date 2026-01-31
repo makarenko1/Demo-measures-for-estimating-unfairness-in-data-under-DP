@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Upload, HelpCircle } from 'lucide-react';
+import { Plus, Upload, HelpCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import Tooltip from './Tooltip';
 import InteractiveGraph, { BarGraphData } from './InteractiveGraph';
 
@@ -113,7 +113,7 @@ async function parseCsv(file: File): Promise<UploadedDataset> {
 
 function formatCriteriaList(items: CriteriaTriple[]): string {
   if (!items.length) return '';
-  return items.map((t) => (t.c ? `"${t.a}" depends on "${t.b}", given "${t.c}"` : `"${t.a}" depends on "${t.b}"`)).join(' ; ');
+  return items.map((t) => (t.c ? `"${t.a}" independent of "${t.b}", given "${t.c}"` : `"${t.a}" independent of "${t.b}"`)).join(' ; ');
 }
 
 function MeasureRow({
@@ -136,10 +136,10 @@ function MeasureRow({
           onChange={(e) => onEnabledChange(e.target.checked)}
           className="mt-1 cool-check"
         />
-        <span className="text-base font-semibold text-white flex items-center gap-2">
+        <span className="text-xl font-semibold text-white flex items-center gap-2">
           {label}
           <Tooltip label={description}>
-            <HelpCircle className="w-4 h-4 text-white/45 hover:text-white/80" />
+            <HelpCircle className="w-5 h-5 text-white/45 hover:text-white/80" />
           </Tooltip>
         </span>
       </label>
@@ -157,9 +157,9 @@ function EpsilonControl({
   return (
     <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
       <div className="flex items-center gap-2">
-        <span className="text-base font-semibold text-white">Privacy budget ε</span>
+        <span className="text-lg font-semibold text-white"><span className="text-white/65">Privacy budget ε</span></span>
         <Tooltip label="Privacy budget (ε) is a parameter in differential privacy that controls the trade-off between privacy and accuracy. Smaller ε means stronger privacy protection, larger ε allows more accurate computations.">
-          <HelpCircle className="w-4 h-4 text-white/50 hover:text-white" />
+          <HelpCircle className="w-5 h-5 text-white/50 hover:text-white" />
         </Tooltip>
       </div>
       <input
@@ -176,10 +176,8 @@ function EpsilonControl({
 }
 
 const selectClass =
-  'px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 ' +
+  'criteria-select px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 ' +
   'focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70';
-
-const optionStyle: React.CSSProperties = { backgroundColor: '#0f172a', color: '#ffffff' };
 
 export default function LeftPanel({
   dataset,
@@ -239,8 +237,30 @@ export default function LeftPanel({
   const [isDragging, setIsDragging] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
+  // Track theme so native <select>/<option> styling can follow light/dark mode.
+  const [isLight, setIsLight] = useState(false);
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const update = () => setIsLight(document.body.classList.contains('theme-light'));
+    update();
+    const obs = new MutationObserver(update);
+    obs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, []);
+
+  const optionStyle: React.CSSProperties = useMemo(
+    () => ({
+      backgroundColor: isLight ? '#ffffff' : '#0f172a',
+      color: isLight ? '#0f172a' : '#ffffff',
+    }),
+    [isLight]
+  );
+
   const [openC1, setOpenC1] = useState(false);
   const [openC2, setOpenC2] = useState(false);
+
+  const [collapseMeasures, setCollapseMeasures] = useState(false);
+  const [collapseModels, setCollapseModels] = useState(false);
 
   const columns = dataset?.columns ?? [];
   const [c1Draft, setC1Draft] = useState<CriteriaTriple>({ a: '', b: '', c: '' });
@@ -270,20 +290,9 @@ export default function LeftPanel({
 
   return (
     <div className="glass-card p-6">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-extrabold tracking-tight">Parameters Configuration</h2>
-          <p className="mt-2 text-lg text-white/90 section-instruction">
-            Upload a dataset, define criteria, select measures and models, then run to see the results.
-          </p>
-        </div>
-      </div>
-
-      <div className="divider" />
-
       {/* Upload */}
       <div className="space-y-2">
-        <label className="label text-xl font-extrabold text-white">Dataset</label>
+        <label className="label text-2xl font-extrabold text-white">Dataset</label>
 
         <div
           className={[
@@ -307,9 +316,9 @@ export default function LeftPanel({
         >
           <div className="flex items-center gap-2 text-white">
             <Upload className="w-5 h-5 text-neon-cyan" />
-            <span className="text-base font-semibold">Click to upload or drag & drop</span>
+            <span className="text-lg font-semibold">Click to upload or drag & drop</span>
           </div>
-          <span className="text-base text-white/55 upload-helper">CSV only • New upload overwrites previous</span>
+          <span className="text-lg text-white/55 upload-helper">CSV only • New upload overwrites previous</span>
           <input
             ref={fileInputRef}
             type="file"
@@ -410,7 +419,17 @@ export default function LeftPanel({
         {/* Criteria set 1 */}
         <div>
           <div className="flex items-center justify-between">
-            <label className="label text-xl font-extrabold text-white">Criteria Set 1</label>
+            <label className="label text-2xl font-extrabold text-white flex items-center gap-2">
+              Criteria Set 1
+              <Tooltip
+                label={
+                  'These are the independencies we wish to hold for the data to be considered fair. ' +
+                  'Lower scores mean the independencies hold more strongly, and the data is considered more fair.'
+                }
+              >
+                <HelpCircle className="w-5 h-5 text-white/45 hover:text-white/80" />
+              </Tooltip>
+            </label>
           </div>
 
           <div className="flex items-center gap-2 mt-2">
@@ -431,13 +450,12 @@ export default function LeftPanel({
           {openC1 && dataset && (
             <div className="mt-2 p-4 rounded-2xl border border-white/10 bg-slate-900/5">
               <div className="flex flex-wrap gap-2 items-center">
-                {/* Column 1 */}
                 <select
                   className={selectClass}
                   value={c1Draft.a}
                   onChange={(e) => setC1Draft({ ...c1Draft, a: e.target.value })}
                 >
-                  <option style={optionStyle} value="">
+                  <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
                     Column 1
                   </option>
                   {columns.map((c) => (
@@ -447,15 +465,14 @@ export default function LeftPanel({
                   ))}
                 </select>
 
-                <span className="text-white/70">depends on</span>
+                <span className="text-white/70 font-semibold">independent of</span>
 
-                {/* Column 2 */}
                 <select
                   className={selectClass}
                   value={c1Draft.b}
                   onChange={(e) => setC1Draft({ ...c1Draft, b: e.target.value })}
                 >
-                  <option style={optionStyle} value="">
+                  <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
                     Column 2
                   </option>
                   {columns.map((c) => (
@@ -466,14 +483,14 @@ export default function LeftPanel({
                 </select>
 
                 <span className="text-white/70 flex items-center gap-2">
-                  (, given
-                  {/* Column 3 (optional) */}
+                  <span className="text-white/70">(</span>
+                  <span className="font-semibold">, given</span>
                   <select
                     className={selectClass}
                     value={c1Draft.c}
                     onChange={(e) => setC1Draft({ ...c1Draft, c: e.target.value })}
                   >
-                    <option style={optionStyle} value="">
+                    <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
                       Column 3
                     </option>
                     {columns.map((c) => (
@@ -505,7 +522,7 @@ export default function LeftPanel({
                 <div className="mt-3 flex flex-wrap gap-2">
                   {criteria1.map((t, idx) => (
                     <span key={idx} className="pill">
-                      {t.c ? `"${t.a}" depends on "${t.b}", given "${t.c}"` : `"${t.a}" depends on "${t.b}"`}
+                      {t.c ? `"${t.a}" independent of "${t.b}", given "${t.c}"` : `"${t.a}" independent of "${t.b}"`}
                       <button
                         type="button"
                         className="ml-1 text-white/60 hover:text-white"
@@ -524,7 +541,17 @@ export default function LeftPanel({
         {/* Criteria set 2 */}
         <div>
           <div className="flex items-center justify-between">
-            <label className="label text-xl font-extrabold text-white">Criteria Set 2</label>
+            <label className="label text-2xl font-extrabold text-white flex items-center gap-2">
+              Criteria Set 2
+              <Tooltip
+                label={
+                  'These are the independencies we wish to hold for the data to be considered fair. ' +
+                  'Lower scores mean the independencies hold more strongly, and the data is considered more fair.'
+                }
+              >
+                <HelpCircle className="w-5 h-5 text-white/45 hover:text-white/80" />
+              </Tooltip>
+            </label>
           </div>
 
           <div className="flex items-center gap-2 mt-2">
@@ -545,13 +572,12 @@ export default function LeftPanel({
           {openC2 && dataset && (
             <div className="mt-2 p-4 rounded-2xl border border-white/10 bg-slate-900/5">
               <div className="flex flex-wrap gap-2 items-center">
-                {/* Column 1 */}
                 <select
                   className={selectClass}
                   value={c2Draft.a}
                   onChange={(e) => setC2Draft({ ...c2Draft, a: e.target.value })}
                 >
-                  <option style={optionStyle} value="">
+                  <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
                     Column 1
                   </option>
                   {columns.map((c) => (
@@ -561,15 +587,14 @@ export default function LeftPanel({
                   ))}
                 </select>
 
-                <span className="text-white/70">depends on</span>
+                <span className="text-white/70 font-semibold">independent of</span>
 
-                {/* Column 2 */}
                 <select
                   className={selectClass}
                   value={c2Draft.b}
                   onChange={(e) => setC2Draft({ ...c2Draft, b: e.target.value })}
                 >
-                  <option style={optionStyle} value="">
+                  <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
                     Column 2
                   </option>
                   {columns.map((c) => (
@@ -580,14 +605,14 @@ export default function LeftPanel({
                 </select>
 
                 <span className="text-white/70 flex items-center gap-2">
-                  (, given
-                  {/* Column 3 (optional) */}
+                  <span className="text-white/70">(</span>
+                  <span className="font-semibold">, given</span>
                   <select
                     className={selectClass}
                     value={c2Draft.c}
                     onChange={(e) => setC2Draft({ ...c2Draft, c: e.target.value })}
                   >
-                    <option style={optionStyle} value="">
+                    <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
                       Column 3
                     </option>
                     {columns.map((c) => (
@@ -619,7 +644,7 @@ export default function LeftPanel({
                 <div className="mt-3 flex flex-wrap gap-2">
                   {criteria2.map((t, idx) => (
                     <span key={idx} className="pill">
-                      {t.c ? `"${t.a}" depends on "${t.b}", given "${t.c}"` : `"${t.a}" depends on "${t.b}"`}
+                      {t.c ? `"${t.a}" independent of "${t.b}", given "${t.c}"` : `"${t.a}" independent of "${t.b}"`}
                       <button
                         type="button"
                         className="ml-1 text-white/60 hover:text-white"
@@ -638,8 +663,8 @@ export default function LeftPanel({
 
       {/* Admin Mode */}
       <div className="mt-6">
-        <h3 className="text-xl font-extrabold text-white">Admin Mode</h3>
-        <p className="mt-1 text-base text-white">Display the non-noisy values to compare to ground truth values.</p>
+        <h3 className="text-2xl font-extrabold text-white">Admin Mode</h3>
+        <p className="mt-1 text-lg text-white"><span className="text-white/65">Display the non-noisy values to compare to ground truth values.</span></p>
         <div className="mt-4 flex items-start gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
           <input
             type="checkbox"
@@ -648,18 +673,36 @@ export default function LeftPanel({
             onChange={(e) => setCompareToTruth(e.target.checked)}
             className="mt-1 cool-check"
           />
-          <label htmlFor="compareTruth" className="text-base font-semibold text-white">
+          <label htmlFor="compareTruth" className="text-xl font-semibold text-white">
             Activate admin mode
           </label>
         </div>
       </div>
 
+      <div className="divider" />
+
       {/* Measures */}
       <div className="mt-6">
-        <h3 className="text-xl font-extrabold text-white">Measure Estimation</h3>
-        <p className="mt-1 text-base text-white/90 section-instruction">Choose one or more measures for estimating the unfairness.</p>
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h3 className="text-2xl font-extrabold text-white">Measure Estimation</h3>
+            <p className="mt-1 text-lg text-white/90 section-instruction">
+              <span className="text-white/65">Choose one or more measures for estimating the unfairness.</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setCollapseMeasures((v) => !v)}
+            aria-label={collapseMeasures ? 'Expand measure parameters' : 'Collapse measure parameters'}
+          >
+            {collapseMeasures ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+            <span className="text-lg font-semibold">{collapseMeasures ? 'Expand' : 'Collapse'}</span>
+          </button>
+        </div>
 
-        <div className="mt-4 space-y-4">
+        {!collapseMeasures && (
+          <div className="mt-4 space-y-4">
           {/* MI Proxy */}
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
@@ -709,9 +752,9 @@ export default function LeftPanel({
             {measures.enabled.tuple_contribution && (
               <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <span className="text-base font-semibold text-white">k value</span>
+                  <span className="text-lg font-semibold text-white/65">k value</span>
                   <Tooltip label="k is the number of top-contributing tuples used to approximate the measure (higher k uses more tuples, typically reducing variance but increasing computation).">
-                    <HelpCircle className="w-4 h-4 text-white/50 hover:text-white" />
+                    <HelpCircle className="w-5 h-5 text-white/50 hover:text-white" />
                   </Tooltip>
                 </div>
                 <input
@@ -731,42 +774,34 @@ export default function LeftPanel({
               />
             )}
           </div>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Run Measures button */}
-      <div className="mt-6">
-        <button
-          type="button"
-          className="btn-run w-full"
-          disabled={(!canRunMeasures && !runningMeasures) || false}
-          onClick={runningMeasures ? onStopMeasures : onRunMeasures}
-          title={!canRunMeasures && !runningMeasures ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
-        >
-          <PlayIcon spinning={runningMeasures} />
-          {runningMeasures ? 'Stop Measures' : 'Run Measures'}
-        </button>
-        {!canRunMeasures && !runningMeasures && (
-          <p className="mt-2 text-xs text-white/55">
-            Tip: upload a CSV, add at least one criterion to each set, and enable at least one measure.
-          </p>
-        )}
-      </div>
+      {!collapseMeasures && (
+        <div className="mt-6">
+          <button
+            type="button"
+            className="btn-run w-full"
+            disabled={(!canRunMeasures && !runningMeasures) || false}
+            onClick={runningMeasures ? onStopMeasures : onRunMeasures}
+            title={!canRunMeasures && !runningMeasures ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
+          >
+            <PlayIcon spinning={runningMeasures} />
+            {runningMeasures ? 'Stop Measures' : 'Run Measures'}
+          </button>
+          {!canRunMeasures && !runningMeasures && (
+            <p className="mt-2 text-base text-white/55">
+              Tip: upload a CSV, add at least one criterion to each set, and enable at least one measure.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Measures Results */}
       {results && results.measures.length > 0 && (
         <div className="mt-6">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h2 className="text-2xl font-extrabold tracking-tight">Results</h2>
-              <p className="mt-2 text-lg text-white/90 section-instruction">
-                Histograms of the measures for the chosen criteria sets.
-              </p>
-            </div>
-          </div>
-
-          <div className="divider" />
-
           <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-5">
             {results.measures.map((m) => (
               <InteractiveGraph
@@ -777,6 +812,10 @@ export default function LeftPanel({
                 onRequestExplanation={onRequestExplanation}
                 interactive={m.measureKey === "repair_maxsat"}
                 suppressLegend={true}
+                criteriaPopovers={{
+                  'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
+                  'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
+                }}
               />
             ))}
           </div>
@@ -793,12 +832,28 @@ export default function LeftPanel({
         </div>
       )}
 
+      <div className="divider" />
+
       {/* Models */}
       <div className="mt-6">
-        <h3 className="text-xl font-extrabold text-white">Models</h3>
-        <p className="mt-1 text-base text-white/90"><span className="light-black">Choose models for verifying the unfairness.</span></p>
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h3 className="text-2xl font-extrabold text-white">Machine Learning Models</h3>
+            <p className="mt-1 text-lg text-white/90"><span className="light-black"><span className="text-white/65">Choose models for comparing the unfairness in their results with the measures scores.</span></span></p>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setCollapseModels((v) => !v)}
+            aria-label={collapseModels ? 'Expand model parameters' : 'Collapse model parameters'}
+          >
+            {collapseModels ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+            <span className="text-lg font-semibold">{collapseModels ? 'Expand' : 'Collapse'}</span>
+          </button>
+        </div>
 
-        <div className="mt-4 space-y-4">
+        {!collapseModels && (
+          <div className="mt-4 space-y-4">
           {/* Random Forest */}
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
@@ -840,42 +895,34 @@ export default function LeftPanel({
               />
             )}
           </div>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Run Models button */}
-      <div className="mt-6">
-        <button
-          type="button"
-          className="btn-run w-full"
-          disabled={!canRunModels || runningModels}
-          onClick={onRunModels}
-          title={!canRunModels ? 'Upload dataset, add criteria, and enable at least one model' : undefined}
-        >
-          <PlayIcon spinning={runningModels} />
-          {runningModels ? 'Running Models…' : 'Run Models'}
-        </button>
-        {!canRunModels && (
-          <p className="mt-2 text-xs text-white/55">
-            Tip: upload a CSV, add at least one criterion to each set, and enable at least one model.
-          </p>
-        )}
-      </div>
+      {!collapseModels && (
+        <div className="mt-6">
+          <button
+            type="button"
+            className="btn-run w-full"
+            disabled={!canRunModels || runningModels}
+            onClick={onRunModels}
+            title={!canRunModels ? 'Upload dataset, add criteria, and enable at least one model' : undefined}
+          >
+            <PlayIcon spinning={runningModels} />
+            {runningModels ? 'Running Models…' : 'Run Models'}
+          </button>
+          {!canRunModels && (
+            <p className="mt-2 text-base text-white/55">
+              Tip: upload a CSV, add at least one criterion to each set, and enable at least one model.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Models Results */}
       {results && results.models && results.models.length > 0 && (
         <div className="mt-6">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h2 className="text-2xl font-extrabold tracking-tight">Results</h2>
-              <p className="mt-2 text-lg text-white/90 section-instruction">
-                Histograms of the models for the chosen criteria sets.
-              </p>
-            </div>
-          </div>
-
-          <div className="divider" />
-
           {/* Model histograms, styled exactly like measure histograms */}
           <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-5">
             {results.models.map((modelBlock) => (
@@ -884,9 +931,12 @@ export default function LeftPanel({
                 title={modelBlock.title}
                 data={modelBlock.data}
                 showGroundTruth={compareToTruth}
-                onRequestExplanation={onRequestExplanation}
                 interactive={false}
                 suppressLegend={true}
+                criteriaPopovers={{
+                  'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
+                  'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
+                }}
               />
             ))}
           </div>

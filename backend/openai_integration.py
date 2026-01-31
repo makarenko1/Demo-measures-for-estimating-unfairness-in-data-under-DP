@@ -156,9 +156,9 @@ def analyze_unfair_tuples(
             if not triple:
                 continue
             if len(triple) >= 3 and triple[2]:
-                parts.append(f"{triple[0]} depends {triple[1]}, given {triple[2]}")
+                parts.append(f"{triple[0]} independent of {triple[1]}, given {triple[2]}")
             else:
-                parts.append(f"{triple[0]} depends {triple[1]}")
+                parts.append(f"{triple[0]} independent of {triple[1]}")
         return "; ".join(parts)
 
     def _is_number(x) -> bool:
@@ -222,7 +222,7 @@ def analyze_unfair_tuples(
     prompt = (
         "Imagine you are a data scientist trying to distinguish unfairness patterns in the data. "
         "Some measure calculated how unfair are the tuples in a dataset according to some set of (un)fairness criteria, "
-        "such that every one of them is of the form: <column 1> depends <column 2>, given <column 3>. "
+        "such that every one of them is of the form: <column 1> independent of <column 2>, given <column 3>. "
         "If there is a score for each tuple, it means that the measure isn't sure that the tuples cause unfairness, "
         "and the higher the score, the higher is the suspected unfairness coming from tuples identical to this one. "
         "If there isn't a score, you can assume that all tuples are equally likely to be unfair. "

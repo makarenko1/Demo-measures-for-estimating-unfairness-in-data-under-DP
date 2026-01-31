@@ -130,7 +130,7 @@ A fairness criterion is defined by 2-3 columns:
 - **Response attribute (b)**: The outcome we want to be fair (e.g., "hired")
 - **Admissible set (c)**: Optional attributes we're allowed to condition on (e.g., "education")
 
-Format: `"a" depends on "b", given "c"`
+Format: `"a" independent of "b", given "c"`
 
 ### Differential Privacy (DP)
 - **Epsilon (ε)**: Controls privacy-utility tradeoff. Lower ε = more privacy, less accuracy
