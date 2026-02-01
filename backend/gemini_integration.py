@@ -1,0 +1,275 @@
+"""
+gemini_integration.py - Gemini Integration
+
+Handles communication with Google's Gemini API for generating explanations.
+Analyzes problematic tuples to find patterns and common characteristics.
+
+Notes:
+- Uses the Gemini Developer API via REST:
+  POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent
+  with header: x-goog-api-key: <API_KEY>
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+import os
+import random
+import requests
+
+
+def _get_gemini_key(api_key: Optional[str] = None) -> Optional[str]:
+    """
+    Get Gemini API key using provided key or environment variable.
+    """
+    return (
+        api_key
+        or os.getenv("GEMINI_API_KEY")
+    )
+
+
+def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_prompt: str) -> str:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
+
+    # Gemini supports "systemInstruction" in some variants, but for maximum compatibility,
+    # we inline the system prompt into the user text.
+    text = system_prompt + "\n\n" + user_prompt
+
+    body = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": text}],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.4,
+            "maxOutputTokens": 4096,
+        },
+    }
+
+    r = requests.post(url, headers=headers, json=body, timeout=60)
+    if not r.ok:
+        return f"Error communicating with Gemini: HTTP {r.status_code} {r.text[:300]}"
+
+    data = r.json()
+    try:
+        candidates = data.get("candidates") or []
+        texts: list[str] = []
+        for cand in candidates:
+            content = (cand or {}).get("content") or {}
+            parts = content.get("parts") or []
+            for p in parts:
+                if isinstance(p, dict) and "text" in p:
+                    texts.append(p.get("text") or "")
+        out = "".join(texts).strip()
+        return out if out else ""
+    except Exception:
+        return "Could not parse Gemini response"
+
+
+    data = r.json()
+    try:
+        candidates = data.get("candidates") or []
+        texts: list[str] = []
+        for cand in candidates:
+            content = (cand or {}).get("content") or {}
+            parts = content.get("parts") or []
+            for p in parts:
+                if isinstance(p, dict) and "text" in p:
+                    texts.append(p.get("text") or "")
+        out = "".join(texts).strip()
+        return out if out else ""
+    except Exception:
+        return "Could not parse Gemini response"
+
+
+def analyze_unfair_tuples(
+    tuples: list[dict],
+    dataset_shape: tuple[int, int],
+    criteria_description: str,
+    api_key: Optional[str] = None,
+    top_n: int = 100,
+    unfairness_score: Optional[float] = None,
+) -> str:
+    """
+    Use Gemini to analyze unfair tuples and find patterns.
+
+    Args:
+        tuples: List of problematic tuples (dicts with column names as keys)
+        dataset_shape: (rows, columns) tuple of full dataset
+        criteria_description: Human-readable description of the fairness criterion
+        api_key: Gemini API key (or None to use GEMINI_API_KEY env var)
+        top_n: Number of tuples to analyze
+        unfairness_score: Optional scalar unfairness score for heuristic short-circuit
+
+    Returns:
+        One-paragraph explanation of patterns found in unfair tuples
+    """
+    analyzed_tuples = list(tuples) if tuples else []
+
+    # Quick, local "is there meaningful clustering?" heuristic (same behavior as before).
+    max_prop = 0.0
+    try:
+        if analyzed_tuples:
+            analyzed_for_summary = analyzed_tuples[: min(len(analyzed_tuples), 500)]
+            keys = list(analyzed_for_summary[0].keys())
+            n = float(len(analyzed_for_summary))
+            for k in keys:
+                counts: dict[str, int] = {}
+                for t in analyzed_for_summary:
+                    v = str(t.get(k, ""))
+                    counts[v] = counts.get(v, 0) + 1
+                if counts:
+                    max_prop = max(max_prop, max(counts.values()) / n)
+    except Exception:
+        max_prop = 1.0
+
+    low_thresh = float(os.getenv("GEMINI_LOW_UNFAIRNESS_THRESHOLD", "0.05"))
+    score = float(unfairness_score) if unfairness_score is not None else None
+    if score is not None and score < low_thresh and max_prop < 0.30:
+        return (
+            f"Unfairness is low (score ≈ {score:.4f}) and there is no meaningful clustering among the most contributing tuples; "
+            "no single group of tuples stands out as a dominant source of unfairness."
+        )
+
+    key = _get_gemini_key(api_key)
+    if not key:
+        return (
+            "Gemini explanation is unavailable because the Gemini API key isn't configured for the backend. "
+            "Set GEMINI_API_KEY in backend/.env (or as an environment variable) and restart the backend."
+        )
+
+    # Build compact summaries to help the model describe *types* of tuples (not specific rows).
+    summaries: list[str] = []
+    try:
+        if analyzed_tuples:
+            analyzed_for_summary = analyzed_tuples[: min(len(analyzed_tuples), 500)]
+            keys = list(analyzed_for_summary[0].keys())
+            n = float(len(analyzed_for_summary))
+            for k in keys:
+                counts: dict[str, int] = {}
+                for t in analyzed_for_summary:
+                    v = str(t.get(k, ""))
+                    counts[v] = counts.get(v, 0) + 1
+                top = sorted(counts.items(), key=lambda x: x[1], reverse=True)[:3]
+                top_str = "; ".join([f"{val} ({cnt/int(n)*100:.0f}%)" for val, cnt in top])
+                summaries.append(f"- {k}: {top_str}")
+    except Exception:
+        summaries = []
+
+    summaries_text = "\n".join(summaries[:25])
+
+    # Provide a small sample of tuples (without numbering) purely for context.
+    sample_lines = []
+    for t in analyzed_tuples[:8]:
+        sample_lines.append(", ".join([f"{k}={t.get(k)}" for k in list(t.keys())[:10]]))
+    sample_text = "\n".join(sample_lines)
+
+    # Measure key is optional; kept for repair sampling behavior parity.
+    measure_key = str(os.getenv("EQUIPRIV_MEASURE_KEY", ""))
+
+    criteria_set = None
+    if isinstance(criteria_description, dict) and "criteria_set" in criteria_description:
+        criteria_set = criteria_description.get("criteria_set")
+        criteria_human = criteria_description.get("description", "")
+    else:
+        criteria_human = criteria_description
+
+    def _criteria_to_text(cs) -> str:
+        if not cs:
+            return "(not provided)"
+        parts = []
+        for triple in cs:
+            if not triple:
+                continue
+            if len(triple) >= 3 and triple[2]:
+                parts.append(f"{triple[0]} independent of {triple[1]}, given {triple[2]}")
+            else:
+                parts.append(f"{triple[0]} independent of {triple[1]}")
+        return "; ".join(parts)
+
+    def _is_number(x) -> bool:
+        try:
+            float(x)
+            return True
+        except Exception:
+            return False
+
+    scored = False
+    if analyzed_tuples and isinstance(analyzed_tuples[0], dict) and "score" in analyzed_tuples[0]:
+        scored = all(isinstance(t, dict) and _is_number(t.get("score")) for t in analyzed_tuples[: min(50, len(analyzed_tuples))])
+
+    max_tuples = int(os.getenv("GEMINI_MAX_TUPLES", "100"))
+    max_tuples = max(1, max_tuples // 2)
+    max_tuples = max(1, max_tuples // 2)
+    selected = list(tuples) if tuples else []
+
+    if measure_key == "repair_maxsat":
+        if len(selected) > max_tuples:
+            rng = random.Random(0)
+            selected = rng.sample(selected, max_tuples)
+        cleaned = []
+        for t in selected:
+            if isinstance(t, dict):
+                t2 = {k: v for k, v in t.items() if k not in ("score", "Score", "_score")}
+                cleaned.append(t2)
+        selected = cleaned
+        scored = False
+    else:
+        if scored:
+            selected = sorted(
+                [t for t in selected if isinstance(t, dict) and _is_number(t.get("score"))],
+                key=lambda d: float(d.get("score")),
+                reverse=True,
+            )[:max_tuples]
+        else:
+            selected = selected[:max_tuples]
+
+    tuple_lines: list[str] = []
+    for t in selected:
+        if not isinstance(t, dict):
+            continue
+        items = []
+        if scored and "score" in t and _is_number(t.get("score")):
+            items.append(f"score={float(t.get('score')):.6g}")
+        for k, v in t.items():
+            if k == "score":
+                continue
+            items.append(f"{k}={v}")
+        tuple_lines.append(", ".join(items))
+
+    tuples_text = "\n".join(tuple_lines) if tuple_lines else "(no tuples provided)"
+
+    prompt = (
+        "Imagine you are a data scientist trying to distinguish unfairness patterns in the data. "
+        "Some measure calculated how unfair are the tuples in a dataset according to some set of (un)fairness criteria, "
+        "such that every one of them is of the form: <column 1> independent of <column 2>, given <column 3>. "
+        "If there is a score for each tuple, it means that the measure isn't sure that the tuples cause unfairness, "
+        "and the higher the score, the higher is the suspected unfairness coming from tuples identical to this one. "
+        "If there isn't a score, you can assume that all tuples are equally likely to be unfair. "
+        "Your task is to try to understand why the measure flagged these tuples in the dataset. Important: the tuples shown below are NOT the full dataset; they are only a subset of tuples that potentially violate or contribute to unfairness under the given criteria. Use them to infer patterns, not as an exhaustive list.  Write a short but detailed paragraph on your findings. "
+        "Reference the names of the attributes when talking about them. Do not reference or quote any specific tuple or row. Only describe aggregated patterns and clusters. "
+        f"Following is the fairness criteria set: {_criteria_to_text(criteria_set)}. "
+        f"And following is the list of tuples:\n{tuples_text}"
+    )
+
+    system_prompt = (
+        "You explain patterns in unfairness in simple English. "
+        "Use short sentences. Avoid jargon. "
+        "Output exactly one paragraph. "
+        "Do not list or number individual tuples. Do not guess beyond the given data."
+    )
+
+    model = os.getenv("GEMINI_EXPLAIN_MODEL", "gemini-2.5-flash")
+
+    return _gemini_generate_text(api_key=key, model=model, system_prompt=system_prompt, user_prompt=prompt)
+
+
+# Backward-compatible alias (some code paths might still call this)
+def analyze_unfair_tuples_gpt4(*args, **kwargs) -> str:
+    return analyze_unfair_tuples(*args, **kwargs)

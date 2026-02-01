@@ -928,7 +928,7 @@ export default function LeftPanel({
             {results.models.map((modelBlock) => (
               <InteractiveGraph
                 key={modelBlock.modelKey}
-                title={modelBlock.title}
+                title={modelBlock.usedPretrained ? `${modelBlock.title} (pretrained)` : modelBlock.title}
                 data={modelBlock.data}
                 showGroundTruth={compareToTruth}
                 interactive={false}

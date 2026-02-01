@@ -254,7 +254,7 @@ def pretrain_models_all_labels(
     data_dir: str = "data",
     *,
     epsilon: float = 10.0,
-    out_dir: str = "backend/model_cache",
+    out_dir: str = "data/model_cache",
     max_labels: Optional[int] = None,
 ) -> None:
     """

@@ -321,11 +321,11 @@ export default function App() {
 
 
     // Do NOT require an API key on the frontend.
-    // The backend reads OPENAI_API_KEY from backend/.env or the process environment.
+    // The backend reads GEMINI_API_KEY from backend/.env or the process environment.
 
 
     // Always include example tuples when available so the backend can generate
-    // a ChatGPT-powered explanation using its own OPENAI_API_KEY.
+    // a Gemini-powered explanation using its own GEMINI_API_KEY.
     if (dataset?.previewRows && dataset.previewRows.length > 0) {
       const unfairTuples: Record<string, any>[] = [];
       for (let i = 0; i < Math.min(dataset.previewRows.length, 500); i++) {
@@ -371,7 +371,7 @@ export default function App() {
       }
       parts.push('');
       parts.push(
-        'If you provided an OpenAI API key, the app will normally use ChatGPT to explain *why* this bar is high based on the tuples that contribute to unfairness.'
+        'If you provided an OpenAI API key, the app will normally use Gemini to explain *why* this bar is high based on the tuples that contribute to unfairness.'
       );
       const msg = typeof e?.message === 'string' ? e.message : String(e);
       parts.push(`\n(Explanation service error: ${msg})`);

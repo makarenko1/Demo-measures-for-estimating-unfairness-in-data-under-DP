@@ -26,7 +26,7 @@ The code for the paper and the full version of the paper are located in the foll
 ## How to run the demo
 To run the demo, first install node.js and npm. After this, run the following commands in the terminal:
 ```bash
-python -m venv .venv
+python -m venv .venv  # py -3.13 -m venv .venv
 source .venv/bin/activate  # for Windows: .venv\Scripts\activate
 pip install -r backend/requirements.txt
 uvicorn backend.main:app --reload --reload-dir backend --port 8000

@@ -41,9 +41,9 @@ from .measures.proxy_mutual_information_tvd import ProxyMutualInformationTVD
 from .measures.proxy_repair_maxsat import ProxyRepairMaxSat
 from .measures.tuple_contribution import TupleContribution
 from .model_verification import verify_models_for_criteria_sets
-from .openai_integration import analyze_unfair_tuples
+from .gemini_integration import analyze_unfair_tuples
 
-# Load environment variables (e.g., OPENAI_API_KEY) from backend/.env reliably,
+# Load environment variables (e.g., GEMINI_API_KEY) from backend/.env reliably,
 # regardless of where the server is started from.
 load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), ".env"))
 
@@ -92,19 +92,19 @@ class ExplainRequest(BaseModel):
     """
     Request for explanation of unfairness patterns
     
-    Can include actual problematic tuples for ChatGPT analysis,
+    Can include actual problematic tuples for Gemini analysis,
     or just summary statistics for a simpler explanation
     """
     title: str
     labels: list[str]
     values: list[float]
     truth_values: Optional[list[float]] = None
-    # Optional: tuples that contribute to unfairness (for ChatGPT analysis)
+    # Optional: tuples that contribute to unfairness (for Gemini analysis)
     unfair_tuples: Optional[list[dict]] = None
     # Optional: tuples grouped by fairness criterion (one list per criterion)
     unfair_tuples_by_criterion: Optional[list[list[dict]]] = None
-    # Optional: OpenAI API key for ChatGPT-powered explanations
-    openai_api_key: Optional[str] = None
+    # Optional: Gemini API key for Gemini-powered explanations
+    gemini_api_key: Optional[str] = None
     # Optional: human-readable description of the fairness criterion
     criterion_description: Optional[str] = None
     # Optional: the exact criteria set used for this bar (list of triples)
@@ -370,8 +370,8 @@ def explain(req: ExplainRequest):
     """
     Generate explanation for unfairness patterns
     
-    If unfair_tuples and openai_api_key are provided:
-    - Uses ChatGPT to analyze the problematic tuples
+    If unfair_tuples and gemini_api_key are provided:
+    - Uses Gemini to analyze the problematic tuples
     - Finds patterns and clustering in the data
     - Returns meaningful insights about what makes these tuples unfair
     
@@ -386,9 +386,9 @@ def explain(req: ExplainRequest):
         combined_tuples = req.unfair_tuples
 
     # If we have tuples and an API key (either provided in the request or present
-    # in the server environment), use ChatGPT for intelligent explanation.
+    # in the server environment), use Gemini for intelligent explanation.
     # Hints/explanations should work even when the key is only set via env.
-    if combined_tuples and (req.openai_api_key or os.getenv("OPENAI_API_KEY")):
+    if combined_tuples and (req.gemini_api_key or os.getenv("GEMINI_API_KEY")):
         try:
             criterion_desc = req.criterion_description or "fairness criterion"
             crit_payload = {"criteria_set": req.criteria_set, "description": criterion_desc} if req.criteria_set else criterion_desc
@@ -400,16 +400,16 @@ def explain(req: ExplainRequest):
                 dataset_shape=(1000, len(req.unfair_tuples[0]) if req.unfair_tuples else 10),  # estimate
                 criteria_description=crit_payload,
                 # Prefer an explicit key from the request, but fall back to
-                # the server environment (OPENAI_API_KEY) so the frontend never
+                # the server environment (GEMINI_API_KEY) so the frontend never
                 # needs to handle secrets.
-                api_key=(req.openai_api_key or os.getenv("OPENAI_API_KEY")),
+                api_key=(req.gemini_api_key or os.getenv("GEMINI_API_KEY")),
                 top_n=100,  # Analyze top 100 unfair tuples
                 unfairness_score=(req.values[0] if req.values else None),
             )
             return {"explanation": explanation}
         except Exception as e:
             # Keep failure messages concise for the UI.
-            return {"explanation": f"ChatGPT analysis failed: {str(e)}"}
+            return {"explanation": f"Gemini analysis failed: {str(e)}"}
     
     # Fallback: simple explanation based on highest value
     if not req.values:

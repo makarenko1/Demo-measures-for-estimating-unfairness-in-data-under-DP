@@ -265,14 +265,14 @@ export async function apiRunStreaming(
  * - labels: Array of category labels (required)
  * - values: Array of bar values (required)
  * - truth_values: Optional array of ground truth values (for admin mode)
- * - unfair_tuples: Optional array of problematic data records (for ChatGPT analysis)
- * - openai_api_key: Optional OpenAI API key (enables ChatGPT-powered explanations)
+ * - unfair_tuples: Optional array of problematic data records (for Gemini analysis)
+ * - gemini_api_key: Optional Gemini API key (enables Gemini-powered explanations)
  * - criterion_description: Optional human-readable description of fairness criterion
  * 
- * When unfair_tuples and openai_api_key are provided, explanation is generated
- * by analyzing patterns in the problematic tuples using ChatGPT.
+ * When unfair_tuples and gemini_api_key are provided, explanation is generated
+ * by analyzing patterns in the problematic tuples using Gemini.
  * 
- * @param payload - Explanation request with optional ChatGPT parameters
+ * @param payload - Explanation request with optional Gemini parameters
  * @returns Object with 'explanation' string property
  */
 export function apiExplain(payload: unknown) {

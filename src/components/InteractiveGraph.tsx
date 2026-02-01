@@ -10,7 +10,7 @@
  * - Legend showing color scheme (only in admin mode)
  */
 
-import { useRef, useState, useEffect } from 'react';
+import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
@@ -38,15 +38,13 @@ export default function InteractiveGraph({
   onRequestExplanation,
   interactive = false,
   suppressLegend = false,
-  criteriaPopovers,
 }: {
   title: string;
   data: BarGraphData;
   showGroundTruth: boolean;
-  onRequestExplanation: (data: BarGraphData, title: string, barIndex: number) => Promise<string>;
+  onRequestExplanation?: (data: BarGraphData, title: string, barIndex: number) => Promise<string>;
   interactive?: boolean;
   suppressLegend?: boolean;
-  criteriaPopovers?: Record<string, string>;
 }) {
   const showLegend = showGroundTruth && !suppressLegend;
   const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null);
@@ -55,19 +53,7 @@ export default function InteractiveGraph({
   const [suppressHint, setSuppressHint] = useState(false);
   const [cursor, setCursor] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  const [hoveredCaption, setHoveredCaption] = useState<string | null>(null);
-
   const [showExplanation, setShowExplanation] = useState(false);
-
-  useEffect(() => {
-    // Prevent stale/duplicate hint portals when opening/closing the explanation modal.
-    setIsChartHovered(false);
-    setHoveredBarIndex(null);
-    setHoveredBarType(null);
-    setHoveredCaption(null);
-    setSuppressHint(showExplanation);
-  }, [showExplanation]);
-
   const [explanationText, setExplanationText] = useState('');
   const [isLoadingExplanation, setIsLoadingExplanation] = useState(false);
 
@@ -80,20 +66,25 @@ export default function InteractiveGraph({
     // Some backend/SDK errors leak internal variable names. Present a clear, actionable message instead.
     if (/openaiApiKey/i.test(t) || /api\s*key.*not\s*defined/i.test(t)) {
       return (
-        "ChatGPT explanation is unavailable because the OpenAI API key isn't configured for the backend.\n\n" +
-        "Set OPENAI_API_KEY in backend/.env (or as an environment variable) and restart the backend."
+        "Gemini explanation is unavailable because the Gemini API key isn't configured for the backend.\n\n" +
+        "Set GEMINI_API_KEY in backend/.env (or as an environment variable) and restart the backend."
       );
     }
     return t;
   };
 
   const triggerExplanation = async (barIndex: number) => {
+    if (!onRequestExplanation) return;
     if (explainInFlightRef.current) return;
     explainInFlightRef.current = true;
     setIsLoadingExplanation(true);
     setShowExplanation(true);
     setExplanationText('');
     try {
+      if (!onRequestExplanation) {
+        setExplanationText('');
+        return;
+      }
       const text = await onRequestExplanation(data, title, (barIndex ?? 0));
       setExplanationText(normalizeExplanation(text));
     } catch (e: any) {
@@ -112,7 +103,7 @@ export default function InteractiveGraph({
     // Allow explanation clicks regardless of "interactive" mode.
     // Do NOT gate on hover state; on first click (or on some devices) hover state may not
     // be set yet, which would prevent any /api/explain request from firing.
-    void triggerExplanation(barIndex ?? 0);
+    if (onRequestExplanation) { void triggerExplanation(barIndex ?? 0); }
   };
 
   const maxVal = Math.max(1e-9, ...data.values, ...(data.trueValues ?? []));
@@ -122,11 +113,8 @@ export default function InteractiveGraph({
   // The hint should always be available when hovering over any part of the histogram
   // (bars OR the gray background), regardless of the "interactive" repair setting.
   // Render it in a portal (document.body) so it can't be clipped by overflow/stacking contexts.
-  const showHoverHint = isChartHovered && !showExplanation && !suppressHint;
-
-  const criteriaText = hoveredCaption ? (criteriaPopovers?.[hoveredCaption] ?? '') : '';
-  const showCriteriaPopover =
-    !!hoveredCaption && criteriaText.trim().length > 0 && isChartHovered && !showExplanation;
+  const explainable = !!onRequestExplanation;
+  const showHoverHint = isChartHovered && !showExplanation && !suppressHint && explainable;
 
   const hintNode = showHoverHint && typeof document !== 'undefined'
     ? createPortal(
@@ -137,28 +125,10 @@ export default function InteractiveGraph({
           }}
           aria-hidden="true"
         >
-          <div className="w-72 rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm info-popover">
+          <div className="w-72 rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm">
             <div className="block font-semibold text-white/95 mb-1">Hint</div>
-            <div className="block text-white/80 leading-relaxed font-normal">
+            <div className="block text-white/80 leading-relaxed">
               Click on either half of the histogram for explanation on unfairness.
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )
-    : null;
-
-  const criteriaNode = showCriteriaPopover && typeof document !== 'undefined'
-    ? createPortal(
-        <div
-          className="fixed z-[9999] pointer-events-none left-0 top-0"
-          style={{ transform: `translate(${cursor.x + 12}px, ${cursor.y + 12}px)` }}
-          aria-hidden="true"
-        >
-          <div className="w-[min(26rem,calc(100vw-2rem))] rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm info-popover">
-            <div className="block font-semibold text-white/95 mb-1">{hoveredCaption}</div>
-            <div className="block text-white/80 leading-relaxed font-normal whitespace-pre-wrap">
-              {criteriaText}
             </div>
           </div>
         </div>,
@@ -169,6 +139,7 @@ export default function InteractiveGraph({
   return (
     <div 
       className="rounded-2xl border border-white/10 bg-white/5 p-5 shadow-glow overflow-visible relative"
+      style={{ cursor: onRequestExplanation ? "pointer" : "default" }}
       // Hint hover should cover the entire histogram card.
       onMouseEnter={() => setIsChartHovered(true)}
       onPointerEnter={() => setIsChartHovered(true)}
@@ -188,7 +159,6 @@ export default function InteractiveGraph({
     >
       {/* Floating hover hint near cursor (styled like the ? tooltips) */}
       {hintNode}
-      {criteriaNode}
       {/* Title row (centered). If title is empty, omit the header. */}
       {title?.trim?.() ? (
         <div className="relative flex items-start justify-center gap-4">
@@ -205,7 +175,7 @@ export default function InteractiveGraph({
             >
               <span className="text-sm font-semibold">Interactive</span>
               <Tooltip label="The histogram is updated as Repair MaxSAT Proxy is being calculated.">
-                <HelpCircle className="w-5 h-5 text-white/45" />
+                <HelpCircle className="w-4 h-4 text-white/45" />
               </Tooltip>
             </div>
           )}
@@ -217,6 +187,7 @@ export default function InteractiveGraph({
         // Allow clicking anywhere within the histogram area (including the gap/gray area)
         // and route it to the correct criteria-set explanation.
         onPointerDown={(e) => {
+          if (!onRequestExplanation) return;
           // Only respond to primary button / primary touch.
           if ((e as any).button !== undefined && (e as any).button !== 0) return;
           const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
@@ -245,7 +216,7 @@ export default function InteractiveGraph({
           return (
             <div key={i} className="flex flex-col items-center">
               <div
-                className="relative w-full rounded-2xl border border-white/10 bg-white/5 p-3 overflow-visible cursor-pointer"
+                className={`relative w-full rounded-2xl border border-white/10 bg-white/5 p-3 overflow-visible ${explainable ? "cursor-pointer" : "cursor-default"}`}
                 style={{ height: chartHeight + containerExtra }}
               >
                 <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-[72%] flex items-end justify-center gap-2">
@@ -253,10 +224,10 @@ export default function InteractiveGraph({
                   {hTruth !== null && (
                     <div className="flex-1 relative">
                       <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 text-sm font-semibold text-white/90" style={{ bottom: `${hTruth + 4}px` }}>
-                        {formatValue(trueV)}
+                        {formatValue(trueV as number)}
                       </div>
                       <div
-                        className={`w-full rounded-t-xl cursor-pointer transition-opacity hover:opacity-80 ${truthClass}`}
+                        className={`w-full rounded-t-xl ${explainable ? "cursor-pointer" : "cursor-default"} transition-opacity hover:opacity-80 ${truthClass}`}
                         style={{ height: `${hTruth}px` }}
                         onPointerEnter={() => {
                           setHoveredBarIndex(i);
@@ -287,7 +258,7 @@ export default function InteractiveGraph({
                       {formatValue(v)}
                     </div>
                     <div
-                      className={`w-full rounded-t-xl cursor-pointer transition-opacity hover:opacity-80 ${fillClass}`}
+                      className={`w-full rounded-t-xl ${explainable ? "cursor-pointer" : "cursor-default"} transition-opacity hover:opacity-80 ${fillClass}`}
                       style={{ height: `${h}px` }}
                       onPointerEnter={() => {
                         setHoveredBarIndex(i);
@@ -314,31 +285,7 @@ export default function InteractiveGraph({
               </div>
 
               {/* Category label below the bar */}
-              <div
-                className="text-center text-base text-white/85 mt-2 chart-caption"
-                onMouseEnter={() => {
-                  if (criteriaPopovers?.[cat]) {
-                    setHoveredCaption(cat);
-                    setSuppressHint(true);
-                  }
-                }}
-                onMouseLeave={() => {
-                  setHoveredCaption(null);
-                  setSuppressHint(false);
-                }}
-                onPointerEnter={() => {
-                  if (criteriaPopovers?.[cat]) {
-                    setHoveredCaption(cat);
-                    setSuppressHint(true);
-                  }
-                }}
-                onPointerLeave={() => {
-                  setHoveredCaption(null);
-                  setSuppressHint(false);
-                }}
-                onMouseMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
-                onPointerMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
-              >
+              <div className="text-center text-base text-white/85 mt-2">
                 {cat}
               </div>
             </div>
@@ -350,20 +297,20 @@ export default function InteractiveGraph({
       {showLegend && (
         <div className="mt-6 flex items-center justify-center gap-8">
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-sky-600/70 legend-swatch" />
-            <span className="text-sm text-white/85 legend-text">True (Criteria set 1)</span>
+            <div className="w-6 h-6 rounded bg-sky-600/70" />
+            <span className="text-sm text-white/85">True Value</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-sky-400/70 legend-swatch" />
-            <span className="text-sm text-white/85 legend-text">Noisy (Criteria set 1)</span>
+            <div className="w-6 h-6 rounded bg-sky-400/70" />
+            <span className="text-sm text-white/85">Noisy Value</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-fuchsia-600/70 legend-swatch" />
-            <span className="text-sm text-white/85 legend-text">True (Criteria set 2)</span>
+            <div className="w-6 h-6 rounded bg-fuchsia-600/70" />
+            <span className="text-sm text-white/85">True Value</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-fuchsia-400/70 legend-swatch" />
-            <span className="text-sm text-white/85 legend-text">Noisy (Criteria set 2)</span>
+            <div className="w-6 h-6 rounded bg-fuchsia-400/70" />
+            <span className="text-sm text-white/85">Noisy Value</span>
           </div>
         </div>
       )}
@@ -379,7 +326,7 @@ export default function InteractiveGraph({
                   className="absolute inset-0 bg-black/60"
                   onClick={() => setShowExplanation(false)}
                 />
-                <div className="absolute left-1/2 top-1/2 z-10 w-[min(42rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-ink-950/95 p-6 shadow-glow max-h-[80vh] overflow-auto info-popover">
+                <div className="absolute left-1/2 top-1/2 z-10 w-[min(42rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-ink-950/95 p-6 shadow-glow max-h-[80vh] overflow-auto">
                   <div className="flex items-start justify-between gap-4">
                     <h3 className="text-xl font-extrabold text-white">Explanation</h3>
                     <button
