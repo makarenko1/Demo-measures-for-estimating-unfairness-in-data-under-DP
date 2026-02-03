@@ -38,6 +38,7 @@ export default function InteractiveGraph({
   onRequestExplanation,
   interactive = false,
   suppressLegend = false,
+  criteriaPopovers,
 }: {
   title: string;
   data: BarGraphData;
@@ -45,6 +46,7 @@ export default function InteractiveGraph({
   onRequestExplanation?: (data: BarGraphData, title: string, barIndex: number) => Promise<string>;
   interactive?: boolean;
   suppressLegend?: boolean;
+  criteriaPopovers?: Record<string, string>;
 }) {
   const showLegend = showGroundTruth && !suppressLegend;
   const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null);
@@ -52,6 +54,7 @@ export default function InteractiveGraph({
   const [isChartHovered, setIsChartHovered] = useState(false);
   const [suppressHint, setSuppressHint] = useState(false);
   const [cursor, setCursor] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [hoveredCaption, setHoveredCaption] = useState<string | null>(null);
 
   const [showExplanation, setShowExplanation] = useState(false);
   const [explanationText, setExplanationText] = useState('');
@@ -74,17 +77,13 @@ export default function InteractiveGraph({
   };
 
   const triggerExplanation = async (barIndex: number) => {
-    if (!onRequestExplanation) return;
     if (explainInFlightRef.current) return;
     explainInFlightRef.current = true;
     setIsLoadingExplanation(true);
     setShowExplanation(true);
     setExplanationText('');
     try {
-      if (!onRequestExplanation) {
-        setExplanationText('');
-        return;
-      }
+      if (!onRequestExplanation) return;
       const text = await onRequestExplanation(data, title, (barIndex ?? 0));
       setExplanationText(normalizeExplanation(text));
     } catch (e: any) {
@@ -103,7 +102,8 @@ export default function InteractiveGraph({
     // Allow explanation clicks regardless of "interactive" mode.
     // Do NOT gate on hover state; on first click (or on some devices) hover state may not
     // be set yet, which would prevent any /api/explain request from firing.
-    if (onRequestExplanation) { void triggerExplanation(barIndex ?? 0); }
+    if (!onRequestExplanation) return;
+    void triggerExplanation(barIndex ?? 0);
   };
 
   const maxVal = Math.max(1e-9, ...data.values, ...(data.trueValues ?? []));
@@ -114,7 +114,27 @@ export default function InteractiveGraph({
   // (bars OR the gray background), regardless of the "interactive" repair setting.
   // Render it in a portal (document.body) so it can't be clipped by overflow/stacking contexts.
   const explainable = !!onRequestExplanation;
-  const showHoverHint = isChartHovered && !showExplanation && !suppressHint && explainable;
+  const showHoverHint = isChartHovered && !showExplanation && !suppressHint && explainable && !(hoveredCaption && criteriaText.trim().length > 0);
+
+  const criteriaText = hoveredCaption ? (criteriaPopovers?.[hoveredCaption] ?? "") : "";
+  const criteriaNode =
+    hoveredCaption && criteriaText.trim().length > 0 && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            className="fixed z-[9999] pointer-events-none left-0 top-0"
+            style={{ transform: `translate(${cursor.x + 12}px, ${cursor.y + 12}px)` }}
+            aria-hidden="true"
+          >
+            <div className="w-[min(26rem,calc(100vw-2rem))] rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm">
+              <div className="block font-semibold text-white/95 mb-1">{hoveredCaption}</div>
+              <div className="block text-white/80 leading-relaxed whitespace-pre-wrap">
+                {criteriaText}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
 
   const hintNode = showHoverHint && typeof document !== 'undefined'
     ? createPortal(
@@ -139,7 +159,6 @@ export default function InteractiveGraph({
   return (
     <div 
       className="rounded-2xl border border-white/10 bg-white/5 p-5 shadow-glow overflow-visible relative"
-      style={{ cursor: onRequestExplanation ? "pointer" : "default" }}
       // Hint hover should cover the entire histogram card.
       onMouseEnter={() => setIsChartHovered(true)}
       onPointerEnter={() => setIsChartHovered(true)}
@@ -158,6 +177,7 @@ export default function InteractiveGraph({
       onPointerMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
     >
       {/* Floating hover hint near cursor (styled like the ? tooltips) */}
+      {criteriaNode}
       {hintNode}
       {/* Title row (centered). If title is empty, omit the header. */}
       {title?.trim?.() ? (
@@ -285,7 +305,11 @@ export default function InteractiveGraph({
               </div>
 
               {/* Category label below the bar */}
-              <div className="text-center text-base text-white/85 mt-2">
+              <div
+                className="text-center text-base text-white/85 mt-2"
+                onMouseEnter={() => setHoveredCaption(cat)}
+                onMouseLeave={() => setHoveredCaption(null)}
+              >
                 {cat}
               </div>
             </div>

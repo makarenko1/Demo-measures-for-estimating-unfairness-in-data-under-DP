@@ -179,6 +179,20 @@ const selectClass =
   'criteria-select px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 ' +
   'focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70';
 
+
+function criteriaSetToText(criteria: CriteriaTriple[]): string {
+  if (!criteria || criteria.length === 0) return "No criteria defined.";
+  const lines = criteria.map((t) => {
+    const a = (t.a || "").trim();
+    const b = (t.b || "").trim();
+    const c = (t.c || "").trim();
+    if (a && b && c) return `${a} independent of ${b}, given ${c}`;
+    if (a && b) return `${a} independent of ${b}`;
+    return "(incomplete criterion)";
+  });
+  return lines.join("; ");
+}
+
 export default function LeftPanel({
   dataset,
   setDataset,
@@ -233,7 +247,15 @@ export default function LeftPanel({
     if (previewRef.current) previewRef.current.scrollTop = 0;
   }, [dataset]);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  
+  const criteriaPopovers = useMemo(() => {
+    return {
+      "Criteria set 1": criteriaSetToText(criteria1),
+      "Criteria set 2": criteriaSetToText(criteria2),
+    };
+  }, [criteria1, criteria2]);
+
+const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
@@ -809,7 +831,9 @@ export default function LeftPanel({
                 title={m.title}
                 data={m.main}
                 showGroundTruth={compareToTruth}
-                onRequestExplanation={onRequestExplanation}
+                criteriaPopovers={criteriaPopovers}
+                criteriaPopovers={criteriaPopovers}
+                onRequestExplanation={compareToTruth ? onRequestExplanation : undefined}
                 interactive={m.measureKey === "repair_maxsat"}
                 suppressLegend={true}
                 criteriaPopovers={{
@@ -928,9 +952,11 @@ export default function LeftPanel({
             {results.models.map((modelBlock) => (
               <InteractiveGraph
                 key={modelBlock.modelKey}
-                title={modelBlock.usedPretrained ? `${modelBlock.title} (pretrained)` : modelBlock.title}
+                title={modelBlock.title}
                 data={modelBlock.data}
                 showGroundTruth={compareToTruth}
+                criteriaPopovers={criteriaPopovers}
+                criteriaPopovers={criteriaPopovers}
                 interactive={false}
                 suppressLegend={true}
                 criteriaPopovers={{

@@ -153,7 +153,7 @@ def _make_xy(
     return X, y.astype(int), s.astype(int), a
 
 
-def _gap_positive_rate(yhat: np.ndarray, s: np.ndarray) -> tuple[float, bool]:
+def _gap_positive_rate(yhat: np.ndarray, s: np.ndarray) -> float:
     s0 = yhat[s == 0]
     s1 = yhat[s == 1]
     if len(s0) == 0 or len(s1) == 0:
@@ -161,7 +161,7 @@ def _gap_positive_rate(yhat: np.ndarray, s: np.ndarray) -> tuple[float, bool]:
     return float(abs(s1.mean() - s0.mean()))
 
 
-def _dp_gap(y_pred: np.ndarray, s: np.ndarray, a: Optional[np.ndarray]) -> tuple[float, bool]:
+def _dp_gap(y_pred: np.ndarray, s: np.ndarray, a: Optional[np.ndarray]) -> float:
     """Match main.py:
     - If a is None: abs(max-min) of positive rates by s.
     - If a not None: weighted average over admissible groups.
@@ -303,7 +303,7 @@ def _verify_one_model(
     model_key: str,
     epsilon: Optional[float] = None,
     dataset_filename: str = "",
-) -> tuple[float, bool]:
+) -> float:
     gaps: List[float] = []
 
     for triple in criteria:
@@ -328,7 +328,6 @@ def _verify_one_model(
         cached_nn_input_dim = None
 
         use_cache = (epsilon is not None and float(epsilon) == 10.0 and bool(dataset_filename))
-        used_cache_any = False
         if use_cache:
             if model_key == "random_forest":
                 cached_scaler, cached_rf = _try_load_cached_rf(dataset_filename, label)
@@ -372,9 +371,6 @@ def _verify_one_model(
             else:
                 eps_use = float(epsilon)
             clf = cached_rf if cached_rf is not None else _train_dp_rf(X_train, y_train, eps_use)
-            if cached_rf is not None:
-                used_cache_any = True
-                print(f"[cache] Using pretrained RandomForest for dataset='{dataset_filename}' label='{label}'")
             y_pred = clf.predict(X_test)
 
             gaps.append(_dp_gap(y_pred, s_test, a_test))
@@ -384,13 +380,11 @@ def _verify_one_model(
             if use_cache and cached_nn_state is not None and cached_nn_input_dim is not None and int(cached_nn_input_dim) == int(X_train.shape[1]):
                 # Use cached weights directly (no retraining).
                 y_pred = _predict_nn_from_state(X_test, cached_nn_state, int(cached_nn_input_dim))
-                used_cache_any = True
-                print(f"[cache] Using pretrained NeuralNetwork for dataset='{dataset_filename}' label='{label}'")
             else:
                 y_pred = _train_dp_nn(X_train, y_train, X_test, y_test, epsilon)
             gaps.append(_dp_gap(y_pred, s_test, a_test))
 
-    return (float(np.mean(gaps)) if gaps else 0.0), bool(used_cache_any)
+    return float(np.mean(gaps)) if gaps else 0.0
 
 
 def verify_models_for_criteria_sets(
@@ -408,14 +402,14 @@ def verify_models_for_criteria_sets(
         title = "Random Forest" if m == "random_forest" else "Neural Network"
         eps = (model_eps or {}).get(m)
 
-        noisy1, used1 = _verify_one_model(df_full, criteria_set1, m, epsilon=eps, dataset_filename=dataset_filename)
-        noisy2, used2 = _verify_one_model(df_full, criteria_set2, m, epsilon=eps, dataset_filename=dataset_filename)
+        noisy1 = _verify_one_model(df_full, criteria_set1, m, epsilon=eps, dataset_filename=dataset_filename)
+        noisy2 = _verify_one_model(df_full, criteria_set2, m, epsilon=eps, dataset_filename=dataset_filename)
         values = [max(0.0, noisy1), max(0.0, noisy2)]
 
         true_values = None
         if compare_to_truth:
-            t1, _u1 = _verify_one_model(df_full, criteria_set1, m, epsilon=None, dataset_filename=dataset_filename)
-            t2, _u2 = _verify_one_model(df_full, criteria_set2, m, epsilon=None, dataset_filename=dataset_filename)
+            t1 = _verify_one_model(df_full, criteria_set1, m, epsilon=None, dataset_filename=dataset_filename)
+            t2 = _verify_one_model(df_full, criteria_set2, m, epsilon=None, dataset_filename=dataset_filename)
             true_values = [max(0.0, t1), max(0.0, t2)]
 
         out.append(
@@ -427,7 +421,6 @@ def verify_models_for_criteria_sets(
                     "values": values,
                     "trueValues": true_values,
                 },
-                "usedPretrained": bool(used1 or used2),
             }
         )
 

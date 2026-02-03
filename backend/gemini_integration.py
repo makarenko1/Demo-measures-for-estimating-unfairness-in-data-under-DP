@@ -35,15 +35,13 @@ def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_
         "Content-Type": "application/json",
     }
 
-    # Gemini supports "systemInstruction" in some variants, but for maximum compatibility,
-    # we inline the system prompt into the user text.
-    text = system_prompt + "\n\n" + user_prompt
-
+    # Gemini supports "systemInstruction" (preferred), but to be robust across versions,
+    # we also include the system prompt in the user text.
     body = {
         "contents": [
             {
                 "role": "user",
-                "parts": [{"text": text}],
+                "parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}],
             }
         ],
         "generationConfig": {
@@ -54,23 +52,8 @@ def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_
 
     r = requests.post(url, headers=headers, json=body, timeout=60)
     if not r.ok:
+        # Keep message concise for UI.
         return f"Error communicating with Gemini: HTTP {r.status_code} {r.text[:300]}"
-
-    data = r.json()
-    try:
-        candidates = data.get("candidates") or []
-        texts: list[str] = []
-        for cand in candidates:
-            content = (cand or {}).get("content") or {}
-            parts = content.get("parts") or []
-            for p in parts:
-                if isinstance(p, dict) and "text" in p:
-                    texts.append(p.get("text") or "")
-        out = "".join(texts).strip()
-        return out if out else ""
-    except Exception:
-        return "Could not parse Gemini response"
-
 
     data = r.json()
     try:
@@ -205,8 +188,6 @@ def analyze_unfair_tuples(
         scored = all(isinstance(t, dict) and _is_number(t.get("score")) for t in analyzed_tuples[: min(50, len(analyzed_tuples))])
 
     max_tuples = int(os.getenv("GEMINI_MAX_TUPLES", "100"))
-    max_tuples = max(1, max_tuples // 2)
-    max_tuples = max(1, max_tuples // 2)
     selected = list(tuples) if tuples else []
 
     if measure_key == "repair_maxsat":
@@ -252,7 +233,8 @@ def analyze_unfair_tuples(
         "If there is a score for each tuple, it means that the measure isn't sure that the tuples cause unfairness, "
         "and the higher the score, the higher is the suspected unfairness coming from tuples identical to this one. "
         "If there isn't a score, you can assume that all tuples are equally likely to be unfair. "
-        "Your task is to try to understand why the measure flagged these tuples in the dataset. Important: the tuples shown below are NOT the full dataset; they are only a subset of tuples that potentially violate or contribute to unfairness under the given criteria. Use them to infer patterns, not as an exhaustive list.  Write a short but detailed paragraph on your findings. "
+        "Your task is to try to understand why the measure flagged these tuples in the dataset: explain unfairness in the dataset "
+        "by clustering similar tuples together and finding patterns. Write a short but detailed paragraph on your findings. "
         "Reference the names of the attributes when talking about them. Do not reference or quote any specific tuple or row. Only describe aggregated patterns and clusters. "
         f"Following is the fairness criteria set: {_criteria_to_text(criteria_set)}. "
         f"And following is the list of tuples:\n{tuples_text}"
