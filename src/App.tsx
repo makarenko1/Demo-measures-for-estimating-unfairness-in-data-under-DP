@@ -401,7 +401,7 @@ export default function App() {
                 </h1>
                 <p
                   className={
-                    'mt-2 text-xl w-full text-justify ' +
+                    'mt-2 text-2xl w-full text-justify ' +
                     (theme === 'dark' ? 'text-white/90' : 'text-slate-700')
                   }
                 >
@@ -416,7 +416,7 @@ export default function App() {
                   aria-label="Toggle light or dark theme"
                   onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
                   className={
-                    'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-lg font-semibold whitespace-nowrap transition ' +
+                    'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xl font-semibold whitespace-nowrap transition ' +
                     (theme === 'dark'
                       ? 'border-white/20 bg-white/5 text-white hover:bg-white/10'
                       : 'border-slate-300 bg-white text-slate-900 shadow-sm hover:bg-slate-50')
@@ -430,7 +430,7 @@ export default function App() {
                       }
                     />
                   </div>
-                  <span className="hidden md:inline text-xl font-semibold whitespace-nowrap">
+                  <span className="hidden md:inline text-2xl font-semibold whitespace-nowrap">
                     {theme === 'dark' ? 'Dark mode' : 'Light mode'}
                   </span>
                 </button>

@@ -138,10 +138,10 @@ function MeasureRow({
           onChange={(e) => onEnabledChange(e.target.checked)}
           className={`mt-1 ${isModel ? 'cool-check-models' : 'cool-check'}`}
         />
-        <span className="text-xl font-semibold text-white flex items-center gap-2">
+        <span className="text-2xl font-semibold text-white flex items-center gap-2">
           {label}
           <Tooltip label={description}>
-            <HelpCircle className="w-5 h-5 text-white/45 hover:text-white/80" />
+            <HelpCircle className="w-6 h-6 text-white/45 hover:text-white/80" />
           </Tooltip>
         </span>
       </label>
@@ -161,7 +161,7 @@ function EpsilonControl({
       <div className="flex items-center gap-2">
         <span className="text-xl font-semibold text-white"><span className="text-white/65">Privacy budget ε</span></span>
         <Tooltip label="Privacy budget (ε) is a parameter in differential privacy that controls the trade-off between privacy and accuracy. Smaller ε means stronger privacy protection, larger ε allows more accurate computations.">
-          <HelpCircle className="w-5 h-5 text-white/50 hover:text-white" />
+          <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
         </Tooltip>
       </div>
       <input
@@ -171,7 +171,7 @@ function EpsilonControl({
         placeholder="e.g., 1.0"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60"
+        className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
       />
     </div>
   );
@@ -340,9 +340,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         >
           <div className="flex items-center gap-2 text-white">
             <Upload className="w-5 h-5 text-neon-cyan" />
-            <span className="text-xl font-semibold">Click to upload or drag & drop</span>
+            <span className="text-2xl font-semibold">Click to upload or drag & drop</span>
           </div>
-          <span className="text-xl text-white/55 upload-helper">CSV only • New upload overwrites previous</span>
+          <span className="text-2xl text-white/55 upload-helper">CSV only • New upload overwrites previous</span>
           <input
             ref={fileInputRef}
             type="file"
@@ -363,8 +363,8 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           <div className="mt-3 rounded-2xl border border-white/10 bg-slate-900/5 p-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="text-lg font-semibold text-white">{dataset.file.name}</div>
-                <div className="text-lg text-white/65 mt-1">
+                <div className="text-xl font-semibold text-white">{dataset.file.name}</div>
+                <div className="text-xl text-white/65 mt-1">
                   {dataset.rowCount} rows • {dataset.columns.length} columns
                 </div>
               </div>
@@ -451,7 +451,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   'Lower scores mean the independencies hold more strongly, and the data is considered more fair.'
                 }
               >
-                <HelpCircle className="w-5 h-5 text-white/45 hover:text-white/80" />
+                <HelpCircle className="w-6 h-6 text-white/45 hover:text-white/80" />
               </Tooltip>
             </label>
           </div>
@@ -467,7 +467,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               }}
               aria-label="Add criterion to set 1"
             >
-              <Plus className="w-5 h-5" />
+              <Plus className="w-7 h-7" />
             </button>
           </div>
 
@@ -478,9 +478,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   className={selectClass}
                   value={c1Draft.a}
                   onChange={(e) => setC1Draft({ ...c1Draft, a: e.target.value })}
-                  style={{ fontSize: '18px' }}
+                  style={{ fontSize: '20px' }}
                 >
-                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
+                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '20px' }} value="" disabled>
                     Column 1
                   </option>
                   {columns.map((c) => (
@@ -490,15 +490,15 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   ))}
                 </select>
 
-                <span className="text-xl font-semibold">independent of</span>
+                <span className="text-2xl font-semibold">independent of</span>
 
                 <select
                   className={selectClass}
                   value={c1Draft.b}
                   onChange={(e) => setC1Draft({ ...c1Draft, b: e.target.value })}
-                  style={{ fontSize: '18px' }}
+                  style={{ fontSize: '20px' }}
                 >
-                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
+                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '20px' }} value="" disabled>
                     Column 2
                   </option>
                   {columns.map((c) => (
@@ -508,16 +508,16 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   ))}
                 </select>
 
-                <span className="text-xl flex items-center gap-2">
-                  <span className="text-xl">(</span>
-                  <span className="text-xl font-semibold">, given</span>
+                <span className="text-2xl flex items-center gap-2">
+                  <span className="text-2xl">(</span>
+                  <span className="text-2xl font-semibold">, given</span>
                   <select
                     className={selectClass}
                     value={c1Draft.c}
                     onChange={(e) => setC1Draft({ ...c1Draft, c: e.target.value })}
-                    style={{ fontSize: '18px' }}
+                    style={{ fontSize: '20px' }}
                   >
-                    <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
+                    <option style={{ ...optionStyle, fontWeight: 700, fontSize: '20px' }} value="" disabled>
                       Column 3
                     </option>
                     {columns.map((c) => (
@@ -526,7 +526,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                       </option>
                     ))}
                   </select>
-                  <span className="text-xl">)</span> - <span className="text-xl">optional</span>
+                  <span className="text-2xl">)</span> - <span className="text-2xl">optional</span>
                 </span>
 
                 <button
@@ -576,7 +576,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   'Lower scores mean the independencies hold more strongly, and the data is considered more fair.'
                 }
               >
-                <HelpCircle className="w-5 h-5 text-white/45 hover:text-white/80" />
+                <HelpCircle className="w-6 h-6 text-white/45 hover:text-white/80" />
               </Tooltip>
             </label>
           </div>
@@ -592,7 +592,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               }}
               aria-label="Add criterion to set 2"
             >
-              <Plus className="w-5 h-5" />
+              <Plus className="w-7 h-7" />
             </button>
           </div>
 
@@ -603,9 +603,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   className={selectClass}
                   value={c2Draft.a}
                   onChange={(e) => setC2Draft({ ...c2Draft, a: e.target.value })}
-                  style={{ fontSize: '18px' }}
+                  style={{ fontSize: '20px' }}
                 >
-                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
+                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '20px' }} value="" disabled>
                     Column 1
                   </option>
                   {columns.map((c) => (
@@ -615,15 +615,15 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   ))}
                 </select>
 
-                <span className="text-xl font-semibold">independent of</span>
+                <span className="text-2xl font-semibold">independent of</span>
 
                 <select
                   className={selectClass}
                   value={c2Draft.b}
                   onChange={(e) => setC2Draft({ ...c2Draft, b: e.target.value })}
-                  style={{ fontSize: '18px' }}
+                  style={{ fontSize: '20px' }}
                 >
-                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
+                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '20px' }} value="" disabled>
                     Column 2
                   </option>
                   {columns.map((c) => (
@@ -633,16 +633,16 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   ))}
                 </select>
 
-                <span className="text-xl flex items-center gap-2">
-                  <span className="text-xl">(</span>
-                  <span className="text-xl font-semibold">, given</span>
+                <span className="text-2xl flex items-center gap-2">
+                  <span className="text-2xl">(</span>
+                  <span className="text-2xl font-semibold">, given</span>
                   <select
                     className={selectClass}
                     value={c2Draft.c}
                     onChange={(e) => setC2Draft({ ...c2Draft, c: e.target.value })}
-                    style={{ fontSize: '18px' }}
+                    style={{ fontSize: '20px' }}
                   >
-                    <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
+                    <option style={{ ...optionStyle, fontWeight: 700, fontSize: '20px' }} value="" disabled>
                       Column 3
                     </option>
                     {columns.map((c) => (
@@ -651,7 +651,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                       </option>
                     ))}
                   </select>
-                  <span className="text-xl">)</span> - <span className="text-xl">optional</span>
+                  <span className="text-2xl">)</span> - <span className="text-2xl">optional</span>
                 </span>
 
                 <button
@@ -694,7 +694,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       {/* Admin Mode */}
       <div className="mt-6">
         <h3 className="text-3xl font-extrabold text-white">Admin Mode</h3>
-        <p className="mt-1 text-xl text-white"><span className="text-white/65">Display the non-noisy values to compare to ground truth values.</span></p>
+        <p className="mt-1 text-2xl text-white"><span className="text-white/65">Display the non-noisy values to compare to ground truth values.</span></p>
         <div className="mt-4 flex items-start gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
           <input
             type="checkbox"
@@ -703,7 +703,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             onChange={(e) => setCompareToTruth(e.target.checked)}
             className="mt-1 cool-check"
           />
-          <label htmlFor="compareTruth" className="text-xl font-semibold text-white">
+          <label htmlFor="compareTruth" className="text-2xl font-semibold text-white">
             Activate admin mode
           </label>
         </div>
@@ -716,7 +716,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         <div className="flex items-start justify-between gap-4">
           <div>
             <h3 className="text-3xl font-extrabold text-white">Measure Estimation</h3>
-            <p className="mt-1 text-xl text-white/90 section-instruction">
+            <p className="mt-1 text-2xl text-white/90 section-instruction">
               <span className="text-white/65">Choose one or more measures for estimating the unfairness.</span>
             </p>
           </div>
@@ -727,7 +727,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             aria-label={collapseMeasures ? 'Expand measure parameters' : 'Collapse measure parameters'}
           >
             {collapseMeasures ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-            <span className="text-xl font-semibold">{collapseMeasures ? 'Expand' : 'Collapse'}</span>
+            <span className="text-2xl font-semibold">{collapseMeasures ? 'Expand' : 'Collapse'}</span>
           </button>
         </div>
 
@@ -808,19 +808,19 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             {measures.enabled.tuple_contribution && (
               <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <span className="text-lg font-semibold text-white/65">k value</span>
+                  <span className="text-xl font-semibold text-white/65">k value</span>
                   <Tooltip label="k is the number of top-contributing tuples used to approximate the measure (higher k uses more tuples, typically reducing variance but increasing computation).">
-                    <HelpCircle className="w-5 h-5 text-white/50 hover:text-white" />
+                    <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
                   </Tooltip>
                 </div>
-                <input
-                  type="number"
-                  value={measures.tupleK}
-                  onChange={(e) => setMeasures({ ...measures, tupleK: parseInt(e.target.value) || 1 })}
-                  min={1}
-                  className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60"
-                />
-              </div>
+                  <input
+                    type="number"
+                    value={measures.tupleK}
+                    onChange={(e) => setMeasures({ ...measures, tupleK: parseInt(e.target.value) || 1 })}
+                    min={1}
+                    className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
+                  />
+                </div>
             )}
 
             {measures.enabled.tuple_contribution && (
@@ -906,7 +906,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         <div className="flex items-start justify-between gap-4">
           <div>
             <h3 className="text-3xl font-extrabold text-white">Machine Learning Models</h3>
-            <p className="mt-1 text-xl text-white/90"><span className="light-black"><span className="text-white/65">Choose models for comparing the unfairness in their results with the measures scores.</span></span></p>
+            <p className="mt-1 text-2xl text-white/90"><span className="light-black"><span className="text-white/65">Choose models for comparing the unfairness in their results with the measures scores.</span></span></p>
           </div>
           <button
             type="button"
@@ -915,7 +915,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             aria-label={collapseModels ? 'Expand model parameters' : 'Collapse model parameters'}
           >
             {collapseModels ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-            <span className="text-xl font-semibold">{collapseModels ? 'Expand' : 'Collapse'}</span>
+            <span className="text-2xl font-semibold">{collapseModels ? 'Expand' : 'Collapse'}</span>
           </button>
         </div>
 
