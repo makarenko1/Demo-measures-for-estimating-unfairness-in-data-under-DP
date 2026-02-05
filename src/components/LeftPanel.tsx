@@ -732,7 +732,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         </div>
 
         {!collapseMeasures && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-4 space-y-2">
           {/* Mutual Information Baseline */}
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
@@ -920,7 +920,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         </div>
 
         {!collapseModels && (
-          <div className="mt-4 space-y-4">
+          <div className="mt-4 space-y-2">
           {/* Random Forest */}
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
