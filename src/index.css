@@ -29,12 +29,12 @@
     @apply text-white/65;
   }
   .input {
-    @apply w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60;
+    @apply w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl;
   }
 
   /* Criteria builder <select> elements */
   .criteria-select {
-    @apply px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20;
+    @apply px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 text-lg;
   }
   .btn-primary {
     @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-ink-950;
@@ -45,7 +45,7 @@
     @apply opacity-50 cursor-not-allowed;
   }
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-lg text-white border border-white/10 bg-white/5 hover:bg-white/10;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-xl text-white border border-white/10 bg-white/5 hover:bg-white/10;
   }
   .btn-run {
     @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-xl text-white border border-white/10;
@@ -56,6 +56,17 @@
     background: linear-gradient(90deg, rgba(255,79,216,0.88), rgba(168,85,247,0.68), rgba(34,211,238,0.55));
   }
   .btn-run:disabled {
+    @apply opacity-50 cursor-not-allowed;
+  }
+  .btn-run-models {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-xl text-white border border-white/10;
+    background: linear-gradient(90deg, rgba(34,197,94,0.75), rgba(34,197,94,0.55), rgba(234,88,12,0.45));
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.10), 0 18px 50px rgba(0,0,0,0.45);
+  }
+  .btn-run-models:hover {
+    background: linear-gradient(90deg, rgba(34,197,94,0.88), rgba(34,197,94,0.68), rgba(234,88,12,0.55));
+  }
+  .btn-run-models:disabled {
     @apply opacity-50 cursor-not-allowed;
   }
 
@@ -97,8 +108,45 @@
     border-left: 0;
     transform: rotate(45deg);
   }
+  .cool-check-models {
+    appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.30);
+    background: rgba(255,255,255,0.06);
+    position: relative;
+    cursor: pointer;
+    transition: transform 120ms ease, background 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+    flex: 0 0 auto;
+  }
+  .cool-check-models:hover {
+    transform: translateY(-0.5px);
+    border-color: rgba(255,255,255,0.45);
+  }
+  .cool-check-models:focus {
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(34,197,94,0.20);
+  }
+  .cool-check-models:checked {
+    border-color: rgba(255,255,255,0.55);
+    background: linear-gradient(135deg, rgba(34,197,94,0.95), rgba(34,197,94,0.85), rgba(234,88,12,0.75));
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.12), 0 10px 26px rgba(34,197,94,0.18);
+  }
+  .cool-check-models:checked::after {
+    content: '';
+    position: absolute;
+    left: 6px;
+    top: 3px;
+    width: 5px;
+    height: 9px;
+    border: 2px solid rgba(10, 13, 20, 0.95);
+    border-top: 0;
+    border-left: 0;
+    transform: rotate(45deg);
+  }
   .pill {
-    @apply inline-flex items-center gap-2 rounded-full px-3 py-1 text-sm font-normal border border-white/10 bg-white/5 text-white;
+    @apply inline-flex items-center gap-2 rounded-full px-3 py-1 text-base font-normal border border-white/10 bg-white/5 text-white;
   }
   .divider {
     @apply my-6 h-px w-full bg-white/10;
@@ -395,6 +443,12 @@
   .theme-light .bg-sky-400\/70 { background-color: rgba(56,189,248,0.40) !important; }
   .theme-light .bg-fuchsia-600\/70 { background-color: rgba(217,70,239,0.42) !important; }
   .theme-light .bg-fuchsia-400\/70 { background-color: rgba(232,121,249,0.38) !important; }
+
+  /* Light mode: softer model colors (green/orange) */
+  .theme-light .bg-emerald-600\/70 { background-color: rgba(5,150,105,0.42) !important; }
+  .theme-light .bg-emerald-400\/70 { background-color: rgba(52,211,153,0.36) !important; }
+  .theme-light .bg-orange-600\/70 { background-color: rgba(234,88,12,0.42) !important; }
+  .theme-light .bg-orange-400\/70 { background-color: rgba(251,146,60,0.36) !important; }
 
   /* Light mode: ensure info box text is dark */
   .theme-light [role="tooltip"] { color: #0f172a !important; }

@@ -31,6 +31,7 @@ from typing import Literal, Optional, Callable, Any
 
 from dotenv import load_dotenv
 
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,6 +39,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .measures.proxy_mutual_information_tvd import ProxyMutualInformationTVD
+from .measures.mutual_information import MutualInformation
 from .measures.proxy_repair_maxsat import ProxyRepairMaxSat
 from .measures.tuple_contribution import TupleContribution
 from .model_verification import verify_models_for_criteria_sets
@@ -48,7 +50,7 @@ from .gemini_integration import analyze_unfair_tuples
 load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), ".env"))
 
 # Type aliases for measure and model keys
-MeasureKey = Literal["mi_proxy_tvd", "repair_maxsat", "tuple_contribution"]
+MeasureKey = Literal["mutual_information_baseline", "mi_proxy_tvd", "repair_maxsat", "tuple_contribution"]
 ModelKey = Literal["random_forest", "neural_network"]
 
 
@@ -115,6 +117,11 @@ class ExplainRequest(BaseModel):
 
 app = FastAPI(title="DP Unfairness Demo Backend")
 
+# Cache the most recently uploaded dataset (via /api/run) so /api/explain can
+# expand projected tuples back to full rows without requiring the frontend to
+# resend the entire CSV.
+_LAST_DF: Optional[pd.DataFrame] = None
+
 # Allow local Vite dev server + same-origin
 app.add_middleware(
     CORSMiddleware,
@@ -139,6 +146,62 @@ def _criteria_to_list(criteria: list[CriteriaTriple]) -> list[list[str]]:
     return out
 
 
+def _expand_projected_tuples_to_full_rows(
+    tuples: list[dict],
+    df_full: Optional[pd.DataFrame],
+    max_rows: int = 200,
+) -> list[dict]:
+    """Best-effort expansion of projected tuples to full dataset rows.
+
+    Some UI paths (or future measure implementations) may pass tuples that are
+    projections onto the columns referenced by the criteria set. For LLM
+    explanations we want full rows for richer context. When a cached dataset is
+    available (via the most recent /api/run), this function tries to find a
+    matching row for each projected tuple and replaces it with the full row.
+
+    Matching is done by exact string equality on the keys provided in the tuple.
+    If no match is found, the original tuple is kept.
+    """
+    if not tuples:
+        return []
+    if df_full is None or df_full.empty:
+        return tuples[:max_rows]
+
+    # If tuples already look like full rows (same number of keys as columns),
+    # keep them as-is.
+    try:
+        if isinstance(tuples[0], dict) and len(tuples[0].keys()) >= len(df_full.columns):
+            return tuples[:max_rows]
+    except Exception:
+        pass
+
+    df_str = df_full.astype(str)
+    cols = set(df_full.columns)
+    out: list[dict] = []
+
+    for t in tuples[:max_rows]:
+        if not isinstance(t, dict):
+            continue
+        keys = [k for k in t.keys() if k in cols]
+        if not keys:
+            out.append(t)
+            continue
+        mask = pd.Series([True] * len(df_str))
+        for k in keys:
+            mask &= df_str[k] == str(t.get(k, ""))
+        try:
+            idxs = df_str.index[mask]
+            if len(idxs) == 0:
+                out.append(t)
+            else:
+                row = df_full.loc[idxs[0]].to_dict()
+                out.append(row)
+        except Exception:
+            out.append(t)
+
+    return out
+
+
 def _avg_measure_value(total: float, n: int) -> float:
     return float(total) / float(max(1, n))
 
@@ -146,6 +209,17 @@ def _avg_measure_value(total: float, n: int) -> float:
 def _truncate_negative(value: float) -> float:
     """Truncate negative values to 0."""
     return max(0.0, value)
+
+
+def _laplace_noisy_nonnegative(value: float, epsilon: float) -> float:
+    """Add Laplace noise and truncate to be non-negative.
+
+    Note: This is used for a lightweight baseline visualization (epsilon fixed to 10).
+    """
+    if epsilon is None or epsilon <= 0:
+        return _truncate_negative(value)
+    noisy = float(value) + float(np.random.laplace(loc=0.0, scale=1.0 / float(epsilon)))
+    return _truncate_negative(noisy)
 
 
 @app.post("/api/run")
@@ -168,6 +242,12 @@ def run(req: RunRequest, request: Request):
         try:
             # Parse CSV and criteria
             df = pd.read_csv(io.StringIO(req.csv_text))
+
+            # Save for /api/explain so we can reconstruct full rows when needed.
+            # (Best-effort; if multiple users share a backend instance, this acts
+            # as a "last request" cache.)
+            global _LAST_DF
+            _LAST_DF = df.copy()
             crit1 = _criteria_to_list(req.criteria1)
             crit2 = _criteria_to_list(req.criteria2)
 
@@ -176,41 +256,83 @@ def run(req: RunRequest, request: Request):
                 f"Columns: {len(df.columns)}",
             ]
 
-            # Separate measures: repair vs others (TVD, Contribution)
-            repair_measures = [m for m in req.measures if m.key == "repair_maxsat"]
-            other_measures = [m for m in req.measures if m.key != "repair_maxsat"]
-
-            # Calculate non-repair measures first (fast)
-            other_results = []
-            for m in other_measures:
+            # Build a mapping of measure key to measure config, preserving request order
+            measure_map = {i: m for i, m in enumerate(req.measures)}
+            
+            # Track all measures in order they were requested (for maintaining UI order)
+            all_results = []
+            
+            # Process each measure in the order it was requested
+            for measure_index, m in enumerate(req.measures):
                 key = m.key
-                title = (
-                    "TVD-based Unfairness"
-                    if key == "mi_proxy_tvd"
-                    else "Contribution-based Unfairness"
-                )
+                title = {
+                    "mutual_information_baseline": "Mutual Information (baseline)",
+                    "mi_proxy_tvd": "TVD-based Unfairness",
+                    "repair_maxsat": "Repair-based Unfairness",
+                    "tuple_contribution": "Contribution-based Unfairness",
+                }.get(key, key)
 
-                if key == "mi_proxy_tvd":
+                if key == "repair_maxsat":
+                    # For repair, insert an entry now with 0 values, then stream updates below
+                    repair_entry = {
+                        "measureKey": key,
+                        "title": title,
+                        "main": {
+                            "categories": ["Criteria set 1", "Criteria set 2"],
+                            "values": [0.0, 0.0],
+                            "trueValues": None,
+                        },
+                    }
+                    all_results.append(repair_entry)
+                    
+                    # Yield the entry with initial 0 values
+                    yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
+                    continue  # Will be handled in repair streaming section below
+
+                # Handle non-repair measures (calculate and yield immediately)
+                if key == "mutual_information_baseline":
+                    algo = MutualInformation(data=df)
+                    mi1_total = algo.calculate(crit1, epsilon=float(m.epsilon), encode_and_clean=False)
+                    mi2_total = algo.calculate(crit2, epsilon=float(m.epsilon), encode_and_clean=False)
+                    v1 = _avg_measure_value(mi1_total, len(crit1))
+                    v2 = _avg_measure_value(mi2_total, len(crit2))
+                    if req.compare_to_truth:
+                        t1_total = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
+                        t2_total = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
+                        t1 = _avg_measure_value(t1_total, len(crit1))
+                        t2 = _avg_measure_value(t2_total, len(crit2))
+                        true_values = [_truncate_negative(float(t1)), _truncate_negative(float(t2))]
+                    else:
+                        true_values = None
+                    values = [_truncate_negative(float(v1)), _truncate_negative(float(v2))]
+
+                elif key == "mi_proxy_tvd":
                     algo = ProxyMutualInformationTVD(data=df)
                     v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False)
                     v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False)
-                    t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
-                    t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+                    values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
+                    if req.compare_to_truth:
+                        t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
+                        t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
+                        true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
+                    else:
+                        true_values = None
 
                 else:  # tuple_contribution
                     algo = TupleContribution(data=df)
                     k = int(m.tuple_k or 200)
                     v1 = algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False)
                     v2 = algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False)
-                    t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
-                    t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False) if req.compare_to_truth else None
+                    values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
+                    if req.compare_to_truth:
+                        t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False)
+                        t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False)
+                        true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
+                    else:
+                        true_values = None
 
-                values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
-                true_values = None
-                if req.compare_to_truth and t1 is not None and t2 is not None:
-                    true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
-
-                other_results.append({
+                # Add the completed measure to results and yield immediately
+                all_results.append({
                     "measureKey": key,
                     "title": title,
                     "main": {
@@ -219,46 +341,40 @@ def run(req: RunRequest, request: Request):
                         "trueValues": true_values,
                     },
                 })
+                yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
 
-            # Stream initial results (non-repair measures)
-            yield json.dumps({"measures": other_results, "models": [], "notes": notes}) + "\n"
-
-            # Calculate repair measures with streaming updates per chunk
-            repair_results = []
-            for m in repair_measures:
+            # Now handle all repair measures (if any) with streaming updates
+            for m in req.measures:
+                if m.key != "repair_maxsat":
+                    continue
+                
+                # Find the repair entry we created earlier and update it
+                repair_entry = None
+                for i, result in enumerate(all_results):
+                    if result["measureKey"] == "repair_maxsat":
+                        repair_entry = result
+                        break
+                
+                if repair_entry is None:
+                    continue
+                
+                
                 algo = ProxyRepairMaxSat(data=df)
-                # We'll stream partial repair values per chunk.
-                # The "Stop" button aborts the fetch; on disconnect we stop between chunks.
-                def _should_stop() -> bool:
-                    return False
-
                 v1_running: float = 0.0
                 v2_running: float = 0.0
-
-                # Insert a repair measure entry immediately so the UI has a slot to update.
-                repair_entry = {
-                    "measureKey": "repair_maxsat",
-                    "title": "Repair-based Unfairness",
-                    "main": {
-                        "categories": ["Criteria set 1", "Criteria set 2"],
-                        "values": [0.0, 0.0],
-                        "trueValues": None,
-                    },
-                }
-                repair_results.append(repair_entry)
-
-                async def _emit_update():
-                    all_measures = other_results + repair_results
-                    yield json.dumps({"measures": all_measures, "models": [], "notes": notes}) + "\n"
+                t1_running: float = 0.0
+                t2_running: float = 0.0
+                t1_started: bool = False
+                t2_started: bool = False
 
                 # Helper to update the entry and yield.
-                def _set_repair_values(v1_total: float, v2_total: float, t1_total: Optional[float] = None, t2_total: Optional[float] = None):
+                def _set_repair_values(v1_total: float, v2_total: float, t1_total: float = 0.0, t2_total: float = 0.0):
                     vals = [
                         _truncate_negative(_avg_measure_value(v1_total, len(crit1))),
                         _truncate_negative(_avg_measure_value(v2_total, len(crit2))),
                     ]
                     repair_entry["main"]["values"] = vals
-                    if req.compare_to_truth and t1_total is not None and t2_total is not None:
+                    if req.compare_to_truth and t1_started and t2_started:
                         repair_entry["main"]["trueValues"] = [
                             _truncate_negative(_avg_measure_value(t1_total, len(crit1))),
                             _truncate_negative(_avg_measure_value(t2_total, len(crit2))),
@@ -286,8 +402,6 @@ def run(req: RunRequest, request: Request):
                 )
 
                 # In admin mode, also stream the "true" (non-private) repair totals.
-                t1_running: float = 0.0
-                t2_running: float = 0.0
                 tgen1 = None
                 tgen2 = None
                 if req.compare_to_truth:
@@ -319,11 +433,11 @@ def run(req: RunRequest, request: Request):
                             v1_running = float(next(gen1))
                             if tgen1 is not None:
                                 t1_running = float(next(tgen1))
+                                t1_started = True
                             if await request.is_disconnected():
                                 return
                             _set_repair_values(v1_running, v2_running, t1_running, t2_running)
-                            all_measures = other_results + repair_results
-                            yield json.dumps({"measures": all_measures, "models": [], "notes": notes}) + "\n"
+                            yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
                         except StopIteration:
                             done1 = True
 
@@ -333,11 +447,11 @@ def run(req: RunRequest, request: Request):
                             v2_running = float(next(gen2))
                             if tgen2 is not None:
                                 t2_running = float(next(tgen2))
+                                t2_started = True
                             if await request.is_disconnected():
                                 return
                             _set_repair_values(v1_running, v2_running, t1_running, t2_running)
-                            all_measures = other_results + repair_results
-                            yield json.dumps({"measures": all_measures, "models": [], "notes": notes}) + "\n"
+                            yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
                         except StopIteration:
                             done2 = True
 
@@ -355,8 +469,7 @@ def run(req: RunRequest, request: Request):
                 )
 
             # Final results with models
-            all_measures = other_results + repair_results
-            yield json.dumps({"measures": all_measures, "models": models_out, "notes": notes}) + "\n"
+            yield json.dumps({"measures": all_results, "models": models_out, "notes": notes}) + "\n"
 
         except Exception as e:
             error_msg = f"{e}\n\n{traceback.format_exc()}"
@@ -384,6 +497,20 @@ def explain(req: ExplainRequest):
         combined_tuples = [t for group in req.unfair_tuples_by_criterion for t in (group or [])]
     elif req.unfair_tuples:
         combined_tuples = req.unfair_tuples
+
+    # If we only received projected tuples (e.g., limited to criteria columns),
+    # expand them to full rows using the cached dataset from the most recent run.
+    global _LAST_DF
+    if combined_tuples and _LAST_DF is not None:
+        try:
+            combined_tuples = _expand_projected_tuples_to_full_rows(
+                tuples=[t for t in combined_tuples if isinstance(t, dict)],
+                df_full=_LAST_DF,
+                max_rows=200,
+            )
+        except Exception:
+            # Best-effort only; fall back to provided tuples.
+            pass
 
     # If we have tuples and an API key (either provided in the request or present
     # in the server environment), use Gemini for intelligent explanation.

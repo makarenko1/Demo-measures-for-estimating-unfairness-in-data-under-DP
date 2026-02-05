@@ -12,7 +12,7 @@ export type UploadedDataset = {
 
 export type CriteriaTriple = { a: string; b: string; c?: string };
 
-export type MeasureKey = 'mi_proxy_tvd' | 'repair_maxsat' | 'tuple_contribution';
+export type MeasureKey = 'mi_proxy_tvd' | 'repair_maxsat' | 'tuple_contribution' | 'mutual_information_baseline';
 
 export type MeasureConfigState = {
   enabled: Record<MeasureKey, boolean>;
@@ -121,11 +121,13 @@ function MeasureRow({
   description,
   enabled,
   onEnabledChange,
+  isModel,
 }: {
   label: string;
   description: string;
   enabled: boolean;
   onEnabledChange: (v: boolean) => void;
+  isModel?: boolean;
 }) {
   return (
     <div className="flex items-start justify-between gap-3">
@@ -134,7 +136,7 @@ function MeasureRow({
           type="checkbox"
           checked={enabled}
           onChange={(e) => onEnabledChange(e.target.checked)}
-          className="mt-1 cool-check"
+          className={`mt-1 ${isModel ? 'cool-check-models' : 'cool-check'}`}
         />
         <span className="text-xl font-semibold text-white flex items-center gap-2">
           {label}
@@ -157,7 +159,7 @@ function EpsilonControl({
   return (
     <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
       <div className="flex items-center gap-2">
-        <span className="text-lg font-semibold text-white"><span className="text-white/65">Privacy budget ε</span></span>
+        <span className="text-xl font-semibold text-white"><span className="text-white/65">Privacy budget ε</span></span>
         <Tooltip label="Privacy budget (ε) is a parameter in differential privacy that controls the trade-off between privacy and accuracy. Smaller ε means stronger privacy protection, larger ε allows more accurate computations.">
           <HelpCircle className="w-5 h-5 text-white/50 hover:text-white" />
         </Tooltip>
@@ -176,7 +178,7 @@ function EpsilonControl({
 }
 
 const selectClass =
-  'criteria-select px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 ' +
+  'criteria-select px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 text-lg ' +
   'focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70';
 
 
@@ -314,7 +316,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
     <div className="glass-card p-6">
       {/* Upload */}
       <div className="space-y-2">
-        <label className="label text-2xl font-extrabold text-white">Dataset</label>
+        <label className="label text-3xl font-extrabold text-white">Dataset</label>
 
         <div
           className={[
@@ -338,9 +340,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         >
           <div className="flex items-center gap-2 text-white">
             <Upload className="w-5 h-5 text-neon-cyan" />
-            <span className="text-lg font-semibold">Click to upload or drag & drop</span>
+            <span className="text-xl font-semibold">Click to upload or drag & drop</span>
           </div>
-          <span className="text-lg text-white/55 upload-helper">CSV only • New upload overwrites previous</span>
+          <span className="text-xl text-white/55 upload-helper">CSV only • New upload overwrites previous</span>
           <input
             ref={fileInputRef}
             type="file"
@@ -361,8 +363,8 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           <div className="mt-3 rounded-2xl border border-white/10 bg-slate-900/5 p-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="text-base font-semibold text-white">{dataset.file.name}</div>
-                <div className="text-base text-white/65 mt-1">
+                <div className="text-lg font-semibold text-white">{dataset.file.name}</div>
+                <div className="text-lg text-white/65 mt-1">
                   {dataset.rowCount} rows • {dataset.columns.length} columns
                 </div>
               </div>
@@ -372,10 +374,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   setDataset(null);
                   setCriteria1([]);
                   setCriteria2([]);
-                  setCompareToTruth(false);
+                  setCompareToTruth(true);
                   setMeasures({
-                    enabled: { mi_proxy_tvd: true, repair_maxsat: true, tuple_contribution: true },
-                    epsilon: { mi_proxy_tvd: "10", repair_maxsat: "10", tuple_contribution: "10" },
+                    enabled: { mutual_information_baseline: true, mi_proxy_tvd: true, repair_maxsat: true, tuple_contribution: true },
+                    epsilon: { mutual_information_baseline: "10", mi_proxy_tvd: "10", repair_maxsat: "10", tuple_contribution: "10" },
                     tupleK: 200,
                   });
                   setModels({
@@ -396,7 +398,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
             {/* preview */}
             <div className="mt-3">
-              <div className="text-base font-semibold text-white/80 mb-2">Preview (first rows)</div>
+              <div className="text-lg font-semibold text-white/80 mb-2">Preview (first rows)</div>
               <div ref={previewRef} className="max-h-36 overflow-auto rounded-xl border border-white/10 bg-ink-900/40">
                 <table className="min-w-full text-xs">
                   <thead className="sticky top-0 bg-ink-900/70 backdrop-blur">
@@ -441,7 +443,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         {/* Criteria set 1 */}
         <div>
           <div className="flex items-center justify-between">
-            <label className="label text-2xl font-extrabold text-white flex items-center gap-2">
+            <label className="label text-3xl font-extrabold text-white flex items-center gap-2">
               Criteria Set 1
               <Tooltip
                 label={
@@ -476,8 +478,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   className={selectClass}
                   value={c1Draft.a}
                   onChange={(e) => setC1Draft({ ...c1Draft, a: e.target.value })}
+                  style={{ fontSize: '18px' }}
                 >
-                  <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
+                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
                     Column 1
                   </option>
                   {columns.map((c) => (
@@ -487,14 +490,15 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   ))}
                 </select>
 
-                <span className="text-white/70 font-semibold">independent of</span>
+                <span className="text-xl font-semibold">independent of</span>
 
                 <select
                   className={selectClass}
                   value={c1Draft.b}
                   onChange={(e) => setC1Draft({ ...c1Draft, b: e.target.value })}
+                  style={{ fontSize: '18px' }}
                 >
-                  <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
+                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
                     Column 2
                   </option>
                   {columns.map((c) => (
@@ -504,15 +508,16 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   ))}
                 </select>
 
-                <span className="text-white/70 flex items-center gap-2">
-                  <span className="text-white/70">(</span>
-                  <span className="font-semibold">, given</span>
+                <span className="text-xl flex items-center gap-2">
+                  <span className="text-xl">(</span>
+                  <span className="text-xl font-semibold">, given</span>
                   <select
                     className={selectClass}
                     value={c1Draft.c}
                     onChange={(e) => setC1Draft({ ...c1Draft, c: e.target.value })}
+                    style={{ fontSize: '18px' }}
                   >
-                    <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
+                    <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
                       Column 3
                     </option>
                     {columns.map((c) => (
@@ -521,7 +526,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                       </option>
                     ))}
                   </select>
-                  ) - optional
+                  <span className="text-xl">)</span> - <span className="text-xl">optional</span>
                 </span>
 
                 <button
@@ -563,7 +568,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         {/* Criteria set 2 */}
         <div>
           <div className="flex items-center justify-between">
-            <label className="label text-2xl font-extrabold text-white flex items-center gap-2">
+            <label className="label text-3xl font-extrabold text-white flex items-center gap-2">
               Criteria Set 2
               <Tooltip
                 label={
@@ -598,8 +603,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   className={selectClass}
                   value={c2Draft.a}
                   onChange={(e) => setC2Draft({ ...c2Draft, a: e.target.value })}
+                  style={{ fontSize: '18px' }}
                 >
-                  <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
+                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
                     Column 1
                   </option>
                   {columns.map((c) => (
@@ -609,14 +615,15 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   ))}
                 </select>
 
-                <span className="text-white/70 font-semibold">independent of</span>
+                <span className="text-xl font-semibold">independent of</span>
 
                 <select
                   className={selectClass}
                   value={c2Draft.b}
                   onChange={(e) => setC2Draft({ ...c2Draft, b: e.target.value })}
+                  style={{ fontSize: '18px' }}
                 >
-                  <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
+                  <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
                     Column 2
                   </option>
                   {columns.map((c) => (
@@ -626,15 +633,16 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   ))}
                 </select>
 
-                <span className="text-white/70 flex items-center gap-2">
-                  <span className="text-white/70">(</span>
-                  <span className="font-semibold">, given</span>
+                <span className="text-xl flex items-center gap-2">
+                  <span className="text-xl">(</span>
+                  <span className="text-xl font-semibold">, given</span>
                   <select
                     className={selectClass}
                     value={c2Draft.c}
                     onChange={(e) => setC2Draft({ ...c2Draft, c: e.target.value })}
+                    style={{ fontSize: '18px' }}
                   >
-                    <option style={{ ...optionStyle, fontWeight: 700 }} value="" disabled>
+                    <option style={{ ...optionStyle, fontWeight: 700, fontSize: '18px' }} value="" disabled>
                       Column 3
                     </option>
                     {columns.map((c) => (
@@ -643,7 +651,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                       </option>
                     ))}
                   </select>
-                  ) - optional
+                  <span className="text-xl">)</span> - <span className="text-xl">optional</span>
                 </span>
 
                 <button
@@ -685,8 +693,8 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
       {/* Admin Mode */}
       <div className="mt-6">
-        <h3 className="text-2xl font-extrabold text-white">Admin Mode</h3>
-        <p className="mt-1 text-lg text-white"><span className="text-white/65">Display the non-noisy values to compare to ground truth values.</span></p>
+        <h3 className="text-3xl font-extrabold text-white">Admin Mode</h3>
+        <p className="mt-1 text-xl text-white"><span className="text-white/65">Display the non-noisy values to compare to ground truth values.</span></p>
         <div className="mt-4 flex items-start gap-3 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
           <input
             type="checkbox"
@@ -707,8 +715,8 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       <div className="mt-6">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h3 className="text-2xl font-extrabold text-white">Measure Estimation</h3>
-            <p className="mt-1 text-lg text-white/90 section-instruction">
+            <h3 className="text-3xl font-extrabold text-white">Measure Estimation</h3>
+            <p className="mt-1 text-xl text-white/90 section-instruction">
               <span className="text-white/65">Choose one or more measures for estimating the unfairness.</span>
             </p>
           </div>
@@ -719,12 +727,38 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             aria-label={collapseMeasures ? 'Expand measure parameters' : 'Collapse measure parameters'}
           >
             {collapseMeasures ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-            <span className="text-lg font-semibold">{collapseMeasures ? 'Expand' : 'Collapse'}</span>
+            <span className="text-xl font-semibold">{collapseMeasures ? 'Expand' : 'Collapse'}</span>
           </button>
         </div>
 
         {!collapseMeasures && (
           <div className="mt-4 space-y-4">
+          {/* Mutual Information Baseline */}
+          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
+            <MeasureRow
+              label="Mutual Information (baseline)"
+              description="Mutual information between the criteria attributes, reported with Laplace noise for differential privacy (ε controls the noise). In admin mode, we also show the non-private value as a reference baseline."
+              enabled={measures.enabled.mutual_information_baseline}
+              onEnabledChange={(v) =>
+                setMeasures({
+                  ...measures,
+                  enabled: { ...measures.enabled, mutual_information_baseline: v },
+                })
+              }
+            />
+            {measures.enabled.mutual_information_baseline && (
+              <EpsilonControl
+                value={measures.epsilon.mutual_information_baseline}
+                onChange={(v) =>
+                  setMeasures({
+                    ...measures,
+                    epsilon: { ...measures.epsilon, mutual_information_baseline: v },
+                  })
+                }
+              />
+            )}
+          </div>
+
           {/* MI Proxy */}
           <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
             <MeasureRow
@@ -824,23 +858,32 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       {/* Measures Results */}
       {results && results.measures.length > 0 && (
         <div className="mt-6">
-          <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-5">
-            {results.measures.map((m) => (
-              <InteractiveGraph
-                key={m.measureKey}
-                title={m.title}
-                data={m.main}
-                showGroundTruth={compareToTruth}
-                criteriaPopovers={criteriaPopovers}
-                criteriaPopovers={criteriaPopovers}
-                onRequestExplanation={compareToTruth ? onRequestExplanation : undefined}
-                interactive={m.measureKey === "repair_maxsat"}
-                suppressLegend={true}
-                criteriaPopovers={{
-                  'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
-                  'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
-                }}
-              />
+          {/* Keep all selected measure histograms on a single row. */}
+          {/* Cards flex to fill available width; on narrow viewports, allow horizontal scroll. */}
+          <div className="mt-4 flex flex-nowrap gap-2 overflow-x-auto">
+            {[...results.measures]
+              .sort((a, b) => {
+                // Mutual Information should be displayed leftmost.
+                const ak = a.measureKey === 'mutual_information_baseline' ? -1 : 0;
+                const bk = b.measureKey === 'mutual_information_baseline' ? -1 : 0;
+                if (ak !== bk) return ak - bk;
+                return a.title.localeCompare(b.title);
+              })
+              .map((m) => (
+              <div key={m.measureKey} className="flex-1 basis-0 min-w-[260px]">
+                <InteractiveGraph
+                  title={m.title}
+                  data={m.main}
+                  showGroundTruth={compareToTruth}
+                  onRequestExplanation={compareToTruth ? onRequestExplanation : undefined}
+                  interactive={m.measureKey === "repair_maxsat"}
+                  suppressLegend={true}
+                  criteriaPopovers={{
+                    'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
+                    'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
+                  }}
+                />
+              </div>
             ))}
           </div>
 
@@ -862,8 +905,8 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       <div className="mt-6">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h3 className="text-2xl font-extrabold text-white">Machine Learning Models</h3>
-            <p className="mt-1 text-lg text-white/90"><span className="light-black"><span className="text-white/65">Choose models for comparing the unfairness in their results with the measures scores.</span></span></p>
+            <h3 className="text-3xl font-extrabold text-white">Machine Learning Models</h3>
+            <p className="mt-1 text-xl text-white/90"><span className="light-black"><span className="text-white/65">Choose models for comparing the unfairness in their results with the measures scores.</span></span></p>
           </div>
           <button
             type="button"
@@ -872,7 +915,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             aria-label={collapseModels ? 'Expand model parameters' : 'Collapse model parameters'}
           >
             {collapseModels ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-            <span className="text-lg font-semibold">{collapseModels ? 'Expand' : 'Collapse'}</span>
+            <span className="text-xl font-semibold">{collapseModels ? 'Expand' : 'Collapse'}</span>
           </button>
         </div>
 
@@ -890,6 +933,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   enabled: { ...models.enabled, random_forest: v },
                 })
               }
+              isModel={true}
             />
             {models.enabled.random_forest && (
               <EpsilonControl
@@ -911,6 +955,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   enabled: { ...models.enabled, neural_network: v },
                 })
               }
+              isModel={true}
             />
             {models.enabled.neural_network && (
               <EpsilonControl
@@ -928,7 +973,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         <div className="mt-6">
           <button
             type="button"
-            className="btn-run w-full"
+            className="btn-run-models w-full"
             disabled={!canRunModels || runningModels}
             onClick={onRunModels}
             title={!canRunModels ? 'Upload dataset, add criteria, and enable at least one model' : undefined}
@@ -948,32 +993,32 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       {results && results.models && results.models.length > 0 && (
         <div className="mt-6">
           {/* Model histograms, styled exactly like measure histograms */}
-          <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="mt-4 flex flex-nowrap gap-2 overflow-x-auto">
             {results.models.map((modelBlock) => (
-              <InteractiveGraph
-                key={modelBlock.modelKey}
-                title={modelBlock.title}
-                data={modelBlock.data}
-                showGroundTruth={compareToTruth}
-                criteriaPopovers={criteriaPopovers}
-                criteriaPopovers={criteriaPopovers}
-                interactive={false}
-                suppressLegend={true}
-                criteriaPopovers={{
-                  'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
-                  'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
-                }}
-              />
+              <div key={modelBlock.modelKey} className="flex-1 basis-0 min-w-[260px]">
+                <InteractiveGraph
+                  title={modelBlock.title}
+                  data={modelBlock.data}
+                  showGroundTruth={compareToTruth}
+                  colorScheme="models"
+                  interactive={false}
+                  suppressLegend={true}
+                  criteriaPopovers={{
+                    'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
+                    'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
+                  }}
+                />
+              </div>
             ))}
           </div>
 
           {/* Shared legend for models (admin mode only) */}
           {compareToTruth && (
             <div className="mt-4 flex flex-wrap items-center justify-center gap-6">
-              <LegendItem colorClass="bg-sky-600/70" label="True (Criteria set 1)" />
-              <LegendItem colorClass="bg-sky-400/70" label="Noisy (Criteria set 1)" />
-              <LegendItem colorClass="bg-fuchsia-600/70" label="True (Criteria set 2)" />
-              <LegendItem colorClass="bg-fuchsia-400/70" label="Noisy (Criteria set 2)" />
+              <LegendItem colorClass="bg-emerald-600/70" label="True (Criteria set 1)" />
+              <LegendItem colorClass="bg-emerald-400/70" label="Noisy (Criteria set 1)" />
+              <LegendItem colorClass="bg-orange-600/70" label="True (Criteria set 2)" />
+              <LegendItem colorClass="bg-orange-400/70" label="Noisy (Criteria set 2)" />
             </div>
           )}
         </div>
@@ -996,7 +1041,7 @@ function LegendItem({ colorClass, label }: { colorClass: string; label: string }
   return (
     <div className="flex items-center gap-2">
       <div className={`w-5 h-5 rounded ${colorClass}`} />
-      <span className="text-sm text-white/85">{label}</span>
+      <span className="text-lg md:text-xl text-white/85">{label}</span>
     </div>
   );
 }

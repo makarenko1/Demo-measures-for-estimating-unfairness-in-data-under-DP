@@ -201,8 +201,8 @@ class ProxyRepairMaxSat:
         This is a streaming-friendly variant of :meth:`calculate`.
 
         It yields the *running total repair value* after each processed chunk.
-        Noise for differential privacy (if epsilon is provided) is only added
-        at the end, and a final value is yielded after noise.
+        Noise for differential privacy (if epsilon is provided) is applied
+        incrementally after each chunk.
 
         Parameters are the same as :meth:`calculate`, with one addition:
         - should_stop: Optional callback that returns True when computation
@@ -218,6 +218,12 @@ class ProxyRepairMaxSat:
 
         start_time = time.time()
         total_repair = 0.0
+        
+        # Generate total noise once upfront (for entire calculation, not per chunk)
+        total_noise = 0.0
+        if epsilon is not None:
+            sensitivity = 2 * len(fairness_criteria)
+            total_noise = np.random.laplace(loc=0.0, scale=sensitivity / float(epsilon))
 
         for criterion in fairness_criteria:
             if should_stop and should_stop():
@@ -249,7 +255,7 @@ class ProxyRepairMaxSat:
                     df, cols, admissible_col, soft_clauses_percentage
                 )
                 total_repair += float(chunk_repair)
-                yield total_repair
+                yield total_repair + total_noise
             else:
                 for start in range(0, n_rows, chunk_size):
                     if should_stop and should_stop():
@@ -262,20 +268,14 @@ class ProxyRepairMaxSat:
                         df_chunk, cols, admissible_col, soft_clauses_percentage
                     )
                     total_repair += float(chunk_repair)
-                    yield total_repair
+                    yield total_repair + total_noise
 
-        # Apply DP noise once at the end (matches calculate()).
-        if epsilon is not None:
-            sensitivity = 2 * len(fairness_criteria)
-            total_repair = float(total_repair) + float(
-                np.random.laplace(loc=0.0, scale=sensitivity / float(epsilon))
-            )
-            yield total_repair
+        # Final value already yielded with noise included above
 
         elapsed_time = time.time() - start_time
         print(
             f"Repair MaxSAT (stream): criteria {fairness_criteria}: "
-            f"{total_repair:.4f} with data size: {len(self.dataset)} and epsilon: "
+            f"{total_repair + total_noise:.4f} with data size: {len(self.dataset)} and epsilon: "
             f"{epsilon if epsilon is not None else 'infinity'}. "
             f"Calculation took {elapsed_time:.3f} seconds."
         )

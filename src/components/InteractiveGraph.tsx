@@ -39,6 +39,7 @@ export default function InteractiveGraph({
   interactive = false,
   suppressLegend = false,
   criteriaPopovers,
+  colorScheme = 'criteria',
 }: {
   title: string;
   data: BarGraphData;
@@ -47,6 +48,7 @@ export default function InteractiveGraph({
   interactive?: boolean;
   suppressLegend?: boolean;
   criteriaPopovers?: Record<string, string>;
+  colorScheme?: 'criteria' | 'models';
 }) {
   const showLegend = showGroundTruth && !suppressLegend;
   const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null);
@@ -114,9 +116,15 @@ export default function InteractiveGraph({
   // (bars OR the gray background), regardless of the "interactive" repair setting.
   // Render it in a portal (document.body) so it can't be clipped by overflow/stacking contexts.
   const explainable = !!onRequestExplanation;
-  const showHoverHint = isChartHovered && !showExplanation && !suppressHint && explainable && !(hoveredCaption && criteriaText.trim().length > 0);
 
+  // If we're already showing a criteria popover, suppress the generic hint.
   const criteriaText = hoveredCaption ? (criteriaPopovers?.[hoveredCaption] ?? "") : "";
+  const showHoverHint =
+    isChartHovered &&
+    !showExplanation &&
+    !suppressHint &&
+    explainable &&
+    !(hoveredCaption && criteriaText.trim().length > 0);
   const criteriaNode =
     hoveredCaption && criteriaText.trim().length > 0 && typeof document !== 'undefined'
       ? createPortal(
@@ -125,7 +133,7 @@ export default function InteractiveGraph({
             style={{ transform: `translate(${cursor.x + 12}px, ${cursor.y + 12}px)` }}
             aria-hidden="true"
           >
-            <div className="w-[min(26rem,calc(100vw-2rem))] rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm">
+            <div className="w-[min(26rem,calc(100vw-2rem))] rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-lg text-white/90 shadow-glowSm">
               <div className="block font-semibold text-white/95 mb-1">{hoveredCaption}</div>
               <div className="block text-white/80 leading-relaxed whitespace-pre-wrap">
                 {criteriaText}
@@ -145,7 +153,7 @@ export default function InteractiveGraph({
           }}
           aria-hidden="true"
         >
-          <div className="w-72 rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-base text-white/90 shadow-glowSm">
+          <div className="w-72 rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-lg text-white/90 shadow-glowSm">
             <div className="block font-semibold text-white/95 mb-1">Hint</div>
             <div className="block text-white/80 leading-relaxed">
               Click on either half of the histogram for explanation on unfairness.
@@ -182,18 +190,18 @@ export default function InteractiveGraph({
       {/* Title row (centered). If title is empty, omit the header. */}
       {title?.trim?.() ? (
         <div className="relative flex items-start justify-center gap-4">
-          <h4 className="w-full text-center text-lg font-extrabold text-white">{title}</h4>
+          <h4 className="w-full text-center text-xl md:text-2xl font-extrabold text-white">{title}</h4>
 
           {interactive && (
             <div
-              className="absolute right-0 -top-3 flex items-center gap-2 text-white/65"
+              className="absolute right-0 -top-5 flex items-center gap-2 text-white/65"
               // Hovering the Interactive tooltip should NOT show the histogram hint.
               onMouseEnter={() => setSuppressHint(true)}
               onMouseLeave={() => setSuppressHint(false)}
               onPointerEnter={() => setSuppressHint(true)}
               onPointerLeave={() => setSuppressHint(false)}
             >
-              <span className="text-sm font-semibold">Interactive</span>
+              <span className="text-lg font-semibold">Interactive</span>
               <Tooltip label="The histogram is updated as Repair MaxSAT Proxy is being calculated.">
                 <HelpCircle className="w-4 h-4 text-white/45" />
               </Tooltip>
@@ -203,7 +211,7 @@ export default function InteractiveGraph({
       ) : null}
 
       <div
-        className="relative mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 overflow-visible"
+        className="relative mt-4 grid grid-cols-1 sm:grid-cols-2 gap-1 overflow-visible"
         // Allow clicking anywhere within the histogram area (including the gap/gray area)
         // and route it to the correct criteria-set explanation.
         onPointerDown={(e) => {
@@ -228,10 +236,25 @@ export default function InteractiveGraph({
               ? Math.max(4, (trueV / maxVal) * chartHeight)
               : null;
 
-          // Muted colors
-          // Use a cooler pink (leans toward fuchsia/purple) to better match the UI palette.
-          const fillClass = i === 0 ? 'bg-sky-400/70' : 'bg-fuchsia-400/70';
-          const truthClass = i === 0 ? 'bg-sky-600/70' : 'bg-fuchsia-600/70';
+          // Colors
+          // Default scheme (measures): sky/fuchsia.
+          // Models scheme: green/orange.
+          const fillClass =
+            colorScheme === 'models'
+              ? i === 0
+                ? 'bg-emerald-400/70'
+                : 'bg-orange-400/70'
+              : i === 0
+                ? 'bg-sky-400/70'
+                : 'bg-fuchsia-400/70';
+          const truthClass =
+            colorScheme === 'models'
+              ? i === 0
+                ? 'bg-emerald-600/70'
+                : 'bg-orange-600/70'
+              : i === 0
+                ? 'bg-sky-600/70'
+                : 'bg-fuchsia-600/70';
 
           return (
             <div key={i} className="flex flex-col items-center">
@@ -243,7 +266,7 @@ export default function InteractiveGraph({
                   {/* Ground truth bar (left, darker) */}
                   {hTruth !== null && (
                     <div className="flex-1 relative">
-                      <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 text-sm font-semibold text-white/90" style={{ bottom: `${hTruth + 4}px` }}>
+                      <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 text-base md:text-lg font-semibold text-white/90" style={{ bottom: `${hTruth + 6}px` }}>
                         {formatValue(trueV as number)}
                       </div>
                       <div
@@ -274,7 +297,7 @@ export default function InteractiveGraph({
 
                   {/* Estimated bar (right) */}
                   <div className="flex-1 relative">
-                    <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 text-sm font-semibold text-white/90" style={{ bottom: `${h + 4}px` }}>
+                    <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 text-base md:text-lg font-semibold text-white/90" style={{ bottom: `${h + 6}px` }}>
                       {formatValue(v)}
                     </div>
                     <div
@@ -306,7 +329,7 @@ export default function InteractiveGraph({
 
               {/* Category label below the bar */}
               <div
-                className="text-center text-base text-white/85 mt-2"
+                className="text-center text-lg md:text-xl text-white/85 mt-2"
                 onMouseEnter={() => setHoveredCaption(cat)}
                 onMouseLeave={() => setHoveredCaption(null)}
               >
@@ -322,19 +345,19 @@ export default function InteractiveGraph({
         <div className="mt-6 flex items-center justify-center gap-8">
           <div className="flex items-center gap-2">
             <div className="w-6 h-6 rounded bg-sky-600/70" />
-            <span className="text-sm text-white/85">True Value</span>
+            <span className="text-lg md:text-xl text-white/85">True Value</span>
           </div>
           <div className="flex items-center gap-2">
             <div className="w-6 h-6 rounded bg-sky-400/70" />
-            <span className="text-sm text-white/85">Noisy Value</span>
+            <span className="text-lg md:text-xl text-white/85">Noisy Value</span>
           </div>
           <div className="flex items-center gap-2">
             <div className="w-6 h-6 rounded bg-fuchsia-600/70" />
-            <span className="text-sm text-white/85">True Value</span>
+            <span className="text-lg md:text-xl text-white/85">True Value</span>
           </div>
           <div className="flex items-center gap-2">
             <div className="w-6 h-6 rounded bg-fuchsia-400/70" />
-            <span className="text-sm text-white/85">Noisy Value</span>
+            <span className="text-lg md:text-xl text-white/85">Noisy Value</span>
           </div>
         </div>
       )}
@@ -364,9 +387,9 @@ export default function InteractiveGraph({
 
                   <div className="mt-4 rounded-xl border border-white/10 bg-white/5 p-4">
                     {isLoadingExplanation ? (
-                      <p className="text-base text-white/75">Generating…</p>
+                      <p className="text-lg text-white/75">Generating…</p>
                     ) : (
-                      <p className="text-base md:text-lg text-white/85 leading-relaxed whitespace-pre-wrap">
+                      <p className="text-lg md:text-xl text-white/85 leading-relaxed whitespace-pre-wrap">
                         {explanationText}
                       </p>
                     )}

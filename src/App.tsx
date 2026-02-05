@@ -38,6 +38,8 @@ import { apiRun, apiRunStreaming, apiExplain } from "./api";
  */
 function makeMeasureTitle(k: MeasureKey): string {
   switch (k) {
+    case "mutual_information_baseline":
+      return "Mutual Information (baseline)";
     case "mi_proxy_tvd":
       return "TVD-based Unfairness";
     case "repair_maxsat":
@@ -98,7 +100,7 @@ export default function App() {
   const [criteria2, setCriteria2] = useState<CriteriaTriple[]>([]);
 
   // Admin mode: when enabled, shows both noisy (with DP) and true (without DP) values
-  const [compareToTruth, setCompareToTruth] = useState(false);
+  const [compareToTruth, setCompareToTruth] = useState(true);
 
   // Model configuration: which models to verify and their privacy budgets
   const [models, setModels] = useState<ModelConfigState>({
@@ -110,12 +112,14 @@ export default function App() {
   // Measure configuration: which measures to calculate and their parameters
   const [measures, setMeasures] = useState<MeasureConfigState>({
     enabled: {
+      mutual_information_baseline: true, // Optional MI baseline (reference)
       mi_proxy_tvd: true,              // TVD-based unfairness measure
       repair_maxsat: true,             // Repair-based unfairness measure (interactive)
       tuple_contribution: true,        // Contribution-based unfairness measure
     },
     epsilon: {
       // Default privacy budget (epsilon)
+      mutual_information_baseline: "10",
       mi_proxy_tvd: "10",
       repair_maxsat: "10",
       tuple_contribution: "10",
@@ -174,6 +178,7 @@ export default function App() {
 
     // Validate eps per enabled measure
     const eps: Record<MeasureKey, number> = {
+      mutual_information_baseline: 10,
       mi_proxy_tvd: 10,
       repair_maxsat: 10,
       tuple_contribution: 10,
@@ -396,11 +401,11 @@ export default function App() {
                 </h1>
                 <p
                   className={
-                    'mt-2 text-lg w-full text-justify ' +
+                    'mt-2 text-xl w-full text-justify ' +
                     (theme === 'dark' ? 'text-white/90' : 'text-slate-700')
                   }
                 >
-                  <span className="text-white/65">Estimate and verify unfairness in your dataset. Upload a dataset, define criteria, select measures and models, then run to see the results.</span>
+                  <span className="text-white/65 text-justify block w-full">Estimate and verify unfairness in your dataset. Upload a dataset, define criteria, select measures and models, then run to see the results.</span>
                 </p>
               </div>
 
@@ -411,7 +416,7 @@ export default function App() {
                   aria-label="Toggle light or dark theme"
                   onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
                   className={
-                    'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-base font-semibold whitespace-nowrap transition ' +
+                    'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-lg font-semibold whitespace-nowrap transition ' +
                     (theme === 'dark'
                       ? 'border-white/20 bg-white/5 text-white hover:bg-white/10'
                       : 'border-slate-300 bg-white text-slate-900 shadow-sm hover:bg-slate-50')
@@ -425,7 +430,7 @@ export default function App() {
                       }
                     />
                   </div>
-                  <span className="hidden md:inline text-lg font-semibold whitespace-nowrap">
+                  <span className="hidden md:inline text-xl font-semibold whitespace-nowrap">
                     {theme === 'dark' ? 'Dark mode' : 'Light mode'}
                   </span>
                 </button>

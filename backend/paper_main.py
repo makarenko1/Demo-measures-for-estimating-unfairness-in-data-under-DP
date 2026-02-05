@@ -225,7 +225,7 @@ def get_sample(
 
 
 def create_plot_0(
-        epsilon: Optional[float] = 10.0,
+        epsilon: Optional[float] = None,
         num_tuples: int = 10000,
         repetitions: int = 10,
         outfile: str = "plots/plot0.png",
@@ -649,7 +649,7 @@ def create_plot_1(outfile: str="plots/plot1.png"):
     TITLE_FS = 30  # column titles
     ROWLAB_FS = 28  # row (y-axis) labels
     TICK_FS = 28  # tick labels (bottom axis + y-ticks)
-    ANNOT_FS = 22  # numbers above bars
+    ANNOT_FS = 16  # numbers above bars
 
     # bar layout
     BAR_SPACING = 0.55  # <--- tighter spacing (was effectively 0.65)
@@ -781,7 +781,7 @@ def create_plot_2(outfile: str="plots/plot2.png"):
     TITLE_FS = 32  # column titles
     ROWLAB_FS = 32  # row (y-axis) labels
     TICK_FS = 28  # tick labels (bottom axis + y-ticks)
-    ANNOT_FS = 22  # numbers above bars
+    ANNOT_FS = 16  # numbers above bars
 
     BAR_SPACING = 0.55
     BAR_WIDTH = 0.5
@@ -1258,7 +1258,7 @@ def plot_legend(outfile="plots/legend_proxies.png"):
         loc="center",
         ncol=len(measures.keys()),
         frameon=True,
-        fontsize=10,
+        fontsize=8,
     )
 
     os.makedirs(os.path.dirname(outfile), exist_ok=True)
