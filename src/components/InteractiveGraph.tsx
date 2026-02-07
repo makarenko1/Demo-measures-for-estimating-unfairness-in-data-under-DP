@@ -40,6 +40,7 @@ export default function InteractiveGraph({
   suppressLegend = false,
   criteriaPopovers,
   colorScheme = 'criteria',
+  compactLabels = false,
 }: {
   title: string;
   data: BarGraphData;
@@ -49,6 +50,7 @@ export default function InteractiveGraph({
   suppressLegend?: boolean;
   criteriaPopovers?: Record<string, string>;
   colorScheme?: 'criteria' | 'models';
+  compactLabels?: boolean;
 }) {
   const showLegend = showGroundTruth && !suppressLegend;
   const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null);
@@ -266,7 +268,7 @@ export default function InteractiveGraph({
                   {/* Ground truth bar (left, darker) */}
                   {hTruth !== null && (
                     <div className="flex-1 relative">
-                      <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 text-base md:text-lg font-semibold text-white/90" style={{ bottom: `${hTruth + 6}px` }}>
+                      <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${compactLabels ? 'text-xs md:text-sm' : 'text-base md:text-lg'}`} style={{ bottom: `${hTruth + 6}px` }}>
                         {formatValue(trueV as number)}
                       </div>
                       <div
@@ -297,7 +299,7 @@ export default function InteractiveGraph({
 
                   {/* Estimated bar (right) */}
                   <div className="flex-1 relative">
-                    <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 text-base md:text-lg font-semibold text-white/90" style={{ bottom: `${h + 6}px` }}>
+                    <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${compactLabels ? 'text-xs md:text-sm' : 'text-base md:text-lg'}`} style={{ bottom: `${h + 6}px` }}>
                       {formatValue(v)}
                     </div>
                     <div

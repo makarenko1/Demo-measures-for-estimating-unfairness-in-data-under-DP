@@ -878,6 +878,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   onRequestExplanation={compareToTruth ? onRequestExplanation : undefined}
                   interactive={m.measureKey === "repair_maxsat"}
                   suppressLegend={true}
+                  compactLabels={m.measureKey === "repair_maxsat"}
                   criteriaPopovers={{
                     'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
                     'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
@@ -889,11 +890,13 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
           {/* Shared legend for measures (admin mode only) */}
           {compareToTruth && (
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-6">
-              <LegendItem colorClass="bg-sky-600/70" label="True (Criteria set 1)" />
-              <LegendItem colorClass="bg-sky-400/70" label="Noisy (Criteria set 1)" />
-              <LegendItem colorClass="bg-fuchsia-600/70" label="True (Criteria set 2)" />
-              <LegendItem colorClass="bg-fuchsia-400/70" label="Noisy (Criteria set 2)" />
+            <div className="mt-4 flex justify-center">
+              <div className="grid grid-cols-2 gap-y-2 gap-x-6">
+                <LegendItem colorClass="bg-sky-600/70" label="True (Criteria set 1)" />
+                <LegendItem colorClass="bg-sky-400/70" label="Noisy (Criteria set 1)" />
+                <LegendItem colorClass="bg-fuchsia-600/70" label="True (Criteria set 2)" />
+                <LegendItem colorClass="bg-fuchsia-400/70" label="Noisy (Criteria set 2)" />
+              </div>
             </div>
           )}
         </div>
@@ -993,9 +996,13 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       {results && results.models && results.models.length > 0 && (
         <div className="mt-6">
           {/* Model histograms, styled exactly like measure histograms */}
-          <div className="mt-4 flex flex-nowrap gap-2 overflow-x-auto">
+          <div className="mt-4 flex flex-nowrap gap-2 overflow-x-auto justify-center">
             {results.models.map((modelBlock) => (
-              <div key={modelBlock.modelKey} className="flex-1 basis-0 min-w-[260px]">
+              <div 
+                key={modelBlock.modelKey} 
+                className="flex-1 basis-0"
+                style={{ flex: results.measures && results.measures.length > 0 ? '0 0 calc(25% - 0.5rem)' : '1 1 0' }}
+              >
                 <InteractiveGraph
                   title={modelBlock.title}
                   data={modelBlock.data}
@@ -1014,11 +1021,13 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
           {/* Shared legend for models (admin mode only) */}
           {compareToTruth && (
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-6">
-              <LegendItem colorClass="bg-emerald-600/70" label="True (Criteria set 1)" />
-              <LegendItem colorClass="bg-emerald-400/70" label="Noisy (Criteria set 1)" />
-              <LegendItem colorClass="bg-orange-600/70" label="True (Criteria set 2)" />
-              <LegendItem colorClass="bg-orange-400/70" label="Noisy (Criteria set 2)" />
+            <div className="mt-4 flex justify-center">
+              <div className="grid grid-cols-2 gap-y-2 gap-x-6">
+                <LegendItem colorClass="bg-emerald-600/70" label="True (Criteria set 1)" />
+                <LegendItem colorClass="bg-emerald-400/70" label="Noisy (Criteria set 1)" />
+                <LegendItem colorClass="bg-orange-600/70" label="True (Criteria set 2)" />
+                <LegendItem colorClass="bg-orange-400/70" label="Noisy (Criteria set 2)" />
+              </div>
             </div>
           )}
         </div>
@@ -1041,7 +1050,7 @@ function LegendItem({ colorClass, label }: { colorClass: string; label: string }
   return (
     <div className="flex items-center gap-2">
       <div className={`w-5 h-5 rounded ${colorClass}`} />
-      <span className="text-lg md:text-xl text-white/85">{label}</span>
+      <span className="text-xl md:text-2xl text-white/85">{label}</span>
     </div>
   );
 }

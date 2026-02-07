@@ -128,6 +128,7 @@ def analyze_unfair_tuples(
         )
 
     # Build compact summaries to help the model describe *types* of tuples (not specific rows).
+    # Include ALL columns from the dataset, not just those in the criteria.
     summaries: list[str] = []
     try:
         if analyzed_tuples:
@@ -145,7 +146,7 @@ def analyze_unfair_tuples(
     except Exception:
         summaries = []
 
-    summaries_text = "\n".join(summaries[:25])
+    summaries_text = "\n".join(summaries[:50])  # Increased from 25 to 50 to show more columns
 
     # Provide a small sample of tuples (without numbering) purely for context.
     sample_lines = []
@@ -234,9 +235,11 @@ def analyze_unfair_tuples(
         "and the higher the score, the higher is the suspected unfairness coming from tuples identical to this one. "
         "If there isn't a score, you can assume that all tuples are equally likely to be unfair. "
         "Your task is to try to understand why the measure flagged these tuples in the dataset: explain unfairness in the dataset "
-        "by clustering similar tuples together and finding patterns. Write a short but detailed paragraph on your findings. "
+        "by analyzing ALL available attributes (not just the fairness criteria columns) to find patterns and clustering. "
+        "Write a short but detailed paragraph on your findings. "
         "Reference the names of the attributes when talking about them. Do not reference or quote any specific tuple or row. Only describe aggregated patterns and clusters. "
         f"Following is the fairness criteria set: {_criteria_to_text(criteria_set)}. "
+        f"Following is a summary of all attributes in the dataset and their most common values among the flagged tuples:\n{summaries_text}\n"
         f"And following is the list of tuples:\n{tuples_text}"
     )
 
