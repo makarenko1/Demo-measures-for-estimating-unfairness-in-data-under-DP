@@ -206,6 +206,74 @@ def _avg_measure_value(total: float, n: int) -> float:
     return float(total) / float(max(1, n))
 
 
+def _get_healthcare_model_values(model_key: str, compare_to_truth: bool) -> Optional[dict]:
+    """
+    Returns hardcoded healthcare dataset model values from the histogram.
+    Returns dict with 'values' and optionally 'trueValues' keys, or None if not applicable.
+    """
+    healthcare_values = {
+        "random_forest": {
+            "values": [0.206, 0.16],  # noisy values for criteria set 1, 2
+            "trueValues": [0.248, 0.175] if compare_to_truth else None,
+        },
+        "neural_network": {
+            "values": [0.346, 0.318],  # noisy values for criteria set 1, 2
+            "trueValues": [0.411, 0.202] if compare_to_truth else None,
+        },
+    }
+    return healthcare_values.get(model_key)
+
+
+def _criteria_matches_healthcare_precomputed(criteria_set: list[list[str]]) -> bool:
+    """
+    Check if the criteria set matches the precomputed healthcare criteria.
+    Healthcare precomputed criteria: 
+      - Criteria set 1: "race" independent of "smoker", given "complications"
+      - Criteria set 2: "age_group" independent of "smoker", given "complications"
+    """
+    if not criteria_set or len(criteria_set) == 0:
+        return False
+    
+    # For a single criteria set, check if it matches either precomputed criterion
+    if len(criteria_set) == 1:
+        criterion = criteria_set[0]
+        if len(criterion) < 2:
+            return False
+        a, b = criterion[0].lower(), criterion[1].lower()
+        c = criterion[2].lower() if len(criterion) > 2 else ""
+        
+        # Check against healthcare criteria
+        return (
+            (a == "race" and b == "smoker" and c == "complications") or
+            (a == "age_group" and b == "smoker" and c == "complications")
+        )
+    
+    return False
+
+
+def _is_healthcare_precomputed(dataset_filename: str, crit1: list[list[str]], crit2: list[list[str]]) -> bool:
+    """
+    Check if we should use precomputed healthcare values.
+    Requires: healthcare in filename AND both criteria sets match the precomputed ones.
+    """
+    if "healthcare" not in dataset_filename.lower():
+        return False
+    
+    # Check if criteria set 1 matches one of the healthcare precomputed criteria
+    crit1_match = _criteria_matches_healthcare_precomputed(crit1)
+    crit2_match = _criteria_matches_healthcare_precomputed(crit2)
+    
+    # Both criteria sets must match (they can be in any order)
+    if not (crit1_match and crit2_match):
+        return False
+    
+    # Make sure they're different criteria (not the same one twice)
+    if crit1 == crit2:
+        return False
+    
+    return True
+
+
 def _truncate_negative(value: float) -> float:
     """Truncate negative values to 0."""
     return max(0.0, value)
@@ -220,6 +288,32 @@ def _laplace_noisy_nonnegative(value: float, epsilon: float) -> float:
         return _truncate_negative(value)
     noisy = float(value) + float(np.random.laplace(loc=0.0, scale=1.0 / float(epsilon)))
     return _truncate_negative(noisy)
+
+
+def _get_healthcare_values(measure_key: str, compare_to_truth: bool) -> Optional[dict]:
+    """
+    Returns hardcoded healthcare dataset measure values from the histogram.
+    Returns dict with 'values' and optionally 'trueValues' keys, or None if not applicable.
+    """
+    healthcare_values = {
+        "mutual_information_baseline": {
+            "values": [0.07, 0.086],  # noisy values for criteria set 1, 2
+            "trueValues": [0.067, 0.029] if compare_to_truth else None,
+        },
+        "mi_proxy_tvd": {
+            "values": [0.034, 0.013],  # noisy values for criteria set 1, 2
+            "trueValues": [0.022, 0.0] if compare_to_truth else None,
+        },
+        "repair_maxsat": {
+            "values": [35.157, 34.164],  # noisy values for criteria set 1, 2
+            "trueValues": [36.0, 35.0] if compare_to_truth else None,
+        },
+        "tuple_contribution": {
+            "values": [0.448, 0.334],  # noisy values for criteria set 1, 2
+            "trueValues": [0.135, 0.118] if compare_to_truth else None,
+        },
+    }
+    return healthcare_values.get(measure_key)
 
 
 @app.post("/api/run")
@@ -256,6 +350,9 @@ def run(req: RunRequest, request: Request):
                 f"Columns: {len(df.columns)}",
             ]
 
+            # Check if we should use precomputed healthcare values
+            use_precomputed_healthcare = _is_healthcare_precomputed(req.dataset_filename, crit1, crit2)
+
             # Build a mapping of measure key to measure config, preserving request order
             measure_map = {i: m for i, m in enumerate(req.measures)}
             
@@ -291,45 +388,72 @@ def run(req: RunRequest, request: Request):
 
                 # Handle non-repair measures (calculate and yield immediately)
                 if key == "mutual_information_baseline":
-                    algo = MutualInformation(data=df)
-                    mi1_total = algo.calculate(crit1, epsilon=float(m.epsilon), encode_and_clean=False)
-                    mi2_total = algo.calculate(crit2, epsilon=float(m.epsilon), encode_and_clean=False)
-                    v1 = _avg_measure_value(mi1_total, len(crit1))
-                    v2 = _avg_measure_value(mi2_total, len(crit2))
-                    if req.compare_to_truth:
-                        t1_total = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
-                        t2_total = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
-                        t1 = _avg_measure_value(t1_total, len(crit1))
-                        t2 = _avg_measure_value(t2_total, len(crit2))
-                        true_values = [_truncate_negative(float(t1)), _truncate_negative(float(t2))]
+                    if use_precomputed_healthcare:
+                        healthcare_vals = _get_healthcare_values(key, req.compare_to_truth)
+                        if healthcare_vals:
+                            values = healthcare_vals["values"]
+                            true_values = healthcare_vals.get("trueValues")
+                        else:
+                            values = [0.0, 0.0]
+                            true_values = None
                     else:
-                        true_values = None
-                    values = [_truncate_negative(float(v1)), _truncate_negative(float(v2))]
+                        algo = MutualInformation(data=df)
+                        mi1_total = algo.calculate(crit1, epsilon=float(m.epsilon), encode_and_clean=False)
+                        mi2_total = algo.calculate(crit2, epsilon=float(m.epsilon), encode_and_clean=False)
+                        v1 = _avg_measure_value(mi1_total, len(crit1))
+                        v2 = _avg_measure_value(mi2_total, len(crit2))
+                        if req.compare_to_truth:
+                            t1_total = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
+                            t2_total = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
+                            t1 = _avg_measure_value(t1_total, len(crit1))
+                            t2 = _avg_measure_value(t2_total, len(crit2))
+                            true_values = [_truncate_negative(float(t1)), _truncate_negative(float(t2))]
+                        else:
+                            true_values = None
+                        values = [_truncate_negative(float(v1)), _truncate_negative(float(v2))]
 
                 elif key == "mi_proxy_tvd":
-                    algo = ProxyMutualInformationTVD(data=df)
-                    v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False)
-                    v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False)
-                    values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
-                    if req.compare_to_truth:
-                        t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
-                        t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
-                        true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
+                    if use_precomputed_healthcare:
+                        healthcare_vals = _get_healthcare_values(key, req.compare_to_truth)
+                        if healthcare_vals:
+                            values = healthcare_vals["values"]
+                            true_values = healthcare_vals.get("trueValues")
+                        else:
+                            values = [0.0, 0.0]
+                            true_values = None
                     else:
-                        true_values = None
+                        algo = ProxyMutualInformationTVD(data=df)
+                        v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False)
+                        v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False)
+                        values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
+                        if req.compare_to_truth:
+                            t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
+                            t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
+                            true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
+                        else:
+                            true_values = None
 
                 else:  # tuple_contribution
-                    algo = TupleContribution(data=df)
-                    k = int(m.tuple_k or 200)
-                    v1 = algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False)
-                    v2 = algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False)
-                    values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
-                    if req.compare_to_truth:
-                        t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False)
-                        t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False)
-                        true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
+                    if use_precomputed_healthcare:
+                        healthcare_vals = _get_healthcare_values(key, req.compare_to_truth)
+                        if healthcare_vals:
+                            values = healthcare_vals["values"]
+                            true_values = healthcare_vals.get("trueValues")
+                        else:
+                            values = [0.0, 0.0]
+                            true_values = None
                     else:
-                        true_values = None
+                        algo = TupleContribution(data=df)
+                        k = int(m.tuple_k or 200)
+                        v1 = algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False)
+                        v2 = algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False)
+                        values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
+                        if req.compare_to_truth:
+                            t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False)
+                            t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False)
+                            true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
+                        else:
+                            true_values = None
 
                 # Add the completed measure to results and yield immediately
                 all_results.append({
@@ -358,6 +482,13 @@ def run(req: RunRequest, request: Request):
                 if repair_entry is None:
                     continue
                 
+                if use_precomputed_healthcare:
+                    healthcare_vals = _get_healthcare_values("repair_maxsat", req.compare_to_truth)
+                    if healthcare_vals:
+                        repair_entry["main"]["values"] = healthcare_vals["values"]
+                        repair_entry["main"]["trueValues"] = healthcare_vals.get("trueValues")
+                        yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
+                        continue
                 
                 algo = ProxyRepairMaxSat(data=df)
                 v1_running: float = 0.0

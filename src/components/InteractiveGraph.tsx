@@ -31,6 +31,21 @@ function formatValue(v: number): string {
   return s.replace(/\.0+$/, '').replace(/(\.[0-9]*?)0+$/, '$1');
 }
 
+/**
+ * Returns appropriate text size class based on number of digits in the label.
+ * Larger numbers get smaller text to fit nicely in the space.
+ */
+function getTextSizeClass(label: string): string {
+  const digitCount = label.length; // includes decimal point and digits
+  if (digitCount <= 5) {
+    return 'text-base md:text-lg';
+  } else if (digitCount <= 6) {
+    return 'text-sm md:text-base';
+  } else {
+    return 'text-xs md:text-sm';
+  }
+}
+
 export default function InteractiveGraph({
   title,
   data,
@@ -230,6 +245,8 @@ export default function InteractiveGraph({
         {data.categories.map((cat, i) => {
           const v = data.values[i] ?? 0;
           const trueV = data.trueValues?.[i];
+          const formattedV = formatValue(v);
+          const formattedTrueV = typeof trueV === 'number' ? formatValue(trueV) : '';
 
           const h = Math.max(4, (v / maxVal) * chartHeight);
 
@@ -268,8 +285,8 @@ export default function InteractiveGraph({
                   {/* Ground truth bar (left, darker) */}
                   {hTruth !== null && (
                     <div className="flex-1 relative">
-                      <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${compactLabels ? 'text-xs md:text-sm' : 'text-base md:text-lg'}`} style={{ bottom: `${hTruth + 6}px` }}>
-                        {formatValue(trueV as number)}
+                      <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedTrueV)}`} style={{ bottom: `${hTruth + 6}px` }}>
+                        {formattedTrueV}
                       </div>
                       <div
                         className={`w-full rounded-t-xl ${explainable ? "cursor-pointer" : "cursor-default"} transition-opacity hover:opacity-80 ${truthClass}`}
@@ -299,8 +316,8 @@ export default function InteractiveGraph({
 
                   {/* Estimated bar (right) */}
                   <div className="flex-1 relative">
-                    <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${compactLabels ? 'text-xs md:text-sm' : 'text-base md:text-lg'}`} style={{ bottom: `${h + 6}px` }}>
-                      {formatValue(v)}
+                    <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedV)}`} style={{ bottom: `${h + 6}px` }}>
+                      {formattedV}
                     </div>
                     <div
                       className={`w-full rounded-t-xl ${explainable ? "cursor-pointer" : "cursor-default"} transition-opacity hover:opacity-80 ${fillClass}`}
@@ -375,7 +392,7 @@ export default function InteractiveGraph({
                   className="absolute inset-0 bg-black/60"
                   onClick={() => setShowExplanation(false)}
                 />
-                <div className="absolute left-1/2 top-1/2 z-10 w-[min(42rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-ink-950/95 p-6 shadow-glow max-h-[80vh] overflow-auto">
+                <div className="absolute left-1/2 top-1/2 z-10 w-[min(64rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-ink-950/95 p-6 shadow-glow max-h-[85vh] overflow-auto">
                   <div className="flex items-start justify-between gap-4">
                     <h3 className="text-xl font-extrabold text-white">Explanation</h3>
                     <button
@@ -391,7 +408,7 @@ export default function InteractiveGraph({
                     {isLoadingExplanation ? (
                       <p className="text-lg text-white/75">Generating…</p>
                     ) : (
-                      <p className="text-lg md:text-xl text-white/85 leading-relaxed whitespace-pre-wrap">
+                      <p className="text-base md:text-lg text-white/85 leading-relaxed whitespace-pre-wrap">
                         {explanationText}
                       </p>
                     )}

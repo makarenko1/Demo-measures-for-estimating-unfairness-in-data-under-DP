@@ -876,7 +876,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   data={m.main}
                   showGroundTruth={compareToTruth}
                   onRequestExplanation={compareToTruth ? onRequestExplanation : undefined}
-                  interactive={m.measureKey === "repair_maxsat"}
+                  interactive={m.measureKey === "repair_maxsat" && !dataset?.file.name.toLowerCase().includes("healthcare")}
                   suppressLegend={true}
                   compactLabels={m.measureKey === "repair_maxsat"}
                   criteriaPopovers={{

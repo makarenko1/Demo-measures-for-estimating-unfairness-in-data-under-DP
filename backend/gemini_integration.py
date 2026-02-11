@@ -46,7 +46,7 @@ def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_
         ],
         "generationConfig": {
             "temperature": 0.4,
-            "maxOutputTokens": 4096,
+            "maxOutputTokens": 16000,
         },
     }
 
@@ -236,7 +236,7 @@ def analyze_unfair_tuples(
         "If there isn't a score, you can assume that all tuples are equally likely to be unfair. "
         "Your task is to try to understand why the measure flagged these tuples in the dataset: explain unfairness in the dataset "
         "by analyzing ALL available attributes (not just the fairness criteria columns) to find patterns and clustering. "
-        "Write a short but detailed paragraph on your findings. "
+        "Write a short but detailed paragraph on your findings. If there are multiple common traits, display them as an itemized list. "
         "Reference the names of the attributes when talking about them. Do not reference or quote any specific tuple or row. Only describe aggregated patterns and clusters. "
         f"Following is the fairness criteria set: {_criteria_to_text(criteria_set)}. "
         f"Following is a summary of all attributes in the dataset and their most common values among the flagged tuples:\n{summaries_text}\n"
@@ -246,7 +246,7 @@ def analyze_unfair_tuples(
     system_prompt = (
         "You explain patterns in unfairness in simple English. "
         "Use short sentences. Avoid jargon. "
-        "Output exactly one paragraph. "
+        "Output a paragraph, and if listing multiple common traits, use an itemized list. "
         "Do not list or number individual tuples. Do not guess beyond the given data."
     )
 

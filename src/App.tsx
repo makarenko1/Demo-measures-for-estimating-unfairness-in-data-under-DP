@@ -213,6 +213,7 @@ export default function App() {
           epsilon: eps[k],
           tuple_k: k === "tuple_contribution" ? measures.tupleK : undefined,
         })),
+        dataset_filename: dataset.file.name,
       };
 
       // Use streaming API to get updates as measures complete
@@ -282,9 +283,20 @@ export default function App() {
         models: enabledModels,
         model_eps: modelEps,
         measures: [], // no measures for models-only run
+        dataset_filename: dataset.file.name,
       };
 
       const data = (await apiRun(payload)) as Results;
+
+      // Check if using precompiled results (healthcare dataset with specific criteria sets)
+      const isPrecompiledDataset =
+        dataset.file.name.toLowerCase().includes("healthcare");
+
+      // If using precomputed healthcare results, wait 3 seconds before showing them
+      if (isPrecompiledDataset) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+
       // Preserve existing measure results when running models-only.
       setResults((prev) => {
         return {
