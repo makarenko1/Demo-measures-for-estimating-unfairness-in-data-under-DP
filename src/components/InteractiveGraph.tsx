@@ -10,7 +10,7 @@
  * - Legend showing color scheme (only in admin mode)
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
@@ -82,6 +82,16 @@ export default function InteractiveGraph({
   // Prevent duplicate /api/explain calls for a single user click.
   // (Some browsers fire both pointer and mouse events; also bubbling can trigger multiple handlers.)
   const explainInFlightRef = useRef(false);
+
+  // Clear hover state when explanation closes to prevent leftover hint popups
+  useEffect(() => {
+    if (!showExplanation) {
+      setIsChartHovered(false);
+      setHoveredBarIndex(null);
+      setHoveredBarType(null);
+      setHoveredCaption(null);
+    }
+  }, [showExplanation]);
 
   const normalizeExplanation = (text: string) => {
     const t = (text ?? '').toString();
