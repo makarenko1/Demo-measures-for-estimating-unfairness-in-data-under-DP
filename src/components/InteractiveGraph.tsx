@@ -23,6 +23,7 @@ export interface BarGraphData {
   categories: string[];      // Category labels (e.g., "Criteria set 1", "Criteria set 2")
   values: number[];          // Noisy values (with differential privacy)
   trueValues?: number[];     // Ground truth values (only in admin mode)
+  stdValues?: (number | null)[]; // Std of the DP noise per bar (error bars); measures only
 }
 
 function formatValue(v: number): string {
@@ -135,7 +136,9 @@ export default function InteractiveGraph({
     void triggerExplanation(barIndex ?? 0);
   };
 
-  const maxVal = Math.max(1e-9, ...data.values, ...(data.trueValues ?? []));
+  // Include value + std so error-bar caps stay inside the chart area.
+  const valuePlusStd = data.values.map((v, i) => v + (data.stdValues?.[i] ?? 0));
+  const maxVal = Math.max(1e-9, ...valuePlusStd, ...(data.trueValues ?? []));
   const chartHeight = 150; // px
   const containerExtra = 50; // extra room for value label above bars
 
@@ -260,6 +263,12 @@ export default function InteractiveGraph({
 
           const h = Math.max(4, (v / maxVal) * chartHeight);
 
+          // Error bar (±1 std of the DP noise) on the noisy value; measures only.
+          const std = data.stdValues?.[i] ?? null;
+          const stdPx = typeof std === 'number' && std > 0 ? (std / maxVal) * chartHeight : 0;
+          const errLow = Math.max(0, h - stdPx);
+          const errHigh = h + stdPx;
+
           const hTruth =
             showGroundTruth && typeof trueV === 'number'
               ? Math.max(4, (trueV / maxVal) * chartHeight)
@@ -326,9 +335,21 @@ export default function InteractiveGraph({
 
                   {/* Estimated bar (right) */}
                   <div className="flex-1 relative">
-                    <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedV)}`} style={{ bottom: `${h + 6}px` }}>
+                    <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedV)}`} style={{ bottom: `${(stdPx > 0 ? errHigh : h) + 6}px` }}>
                       {formattedV}
                     </div>
+                    {/* Standard-deviation error bar (whisker) */}
+                    {stdPx > 0 && (
+                      <div
+                        className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 flex flex-col items-center justify-between"
+                        style={{ bottom: `${errLow}px`, height: `${errHigh - errLow}px` }}
+                        aria-hidden="true"
+                      >
+                        <div className="h-[2px] w-3 rounded bg-white/85" />
+                        <div className="w-[2px] flex-1 bg-white/85" />
+                        <div className="h-[2px] w-3 rounded bg-white/85" />
+                      </div>
+                    )}
                     <div
                       className={`w-full rounded-t-xl ${explainable ? "cursor-pointer" : "cursor-default"} transition-opacity hover:opacity-80 ${fillClass}`}
                       style={{ height: `${h}px` }}

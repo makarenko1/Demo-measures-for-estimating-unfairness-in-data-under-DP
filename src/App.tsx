@@ -288,15 +288,6 @@ export default function App() {
 
       const data = (await apiRun(payload)) as Results;
 
-      // Check if using precompiled results (healthcare dataset with specific criteria sets)
-      const isPrecompiledDataset =
-        dataset.file.name.toLowerCase().includes("healthcare");
-
-      // If using precomputed healthcare results, wait 3 seconds before showing them
-      if (isPrecompiledDataset) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-      }
-
       // Preserve existing measure results when running models-only.
       setResults((prev) => {
         return {

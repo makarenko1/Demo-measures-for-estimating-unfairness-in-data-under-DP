@@ -45,6 +45,8 @@ class MutualInformation:
         start_time = time.time()
 
         mi = 0.0
+        # L1 sensitivity used for the Laplace mechanism (set when epsilon is given).
+        self.last_sensitivity = None
 
         for criterion in fairness_criteria:
             if len(criterion) not in [2, 3]:
@@ -65,6 +67,7 @@ class MutualInformation:
             n = len(self.dataset)
             sensitivity = len(fairness_criteria) * ((2 / n) * math.log((n + 1) / 2) +
                                                     ((n - 1) / n) * math.log((n + 1) / (n - 1)))
+            self.last_sensitivity = sensitivity
             mi = mi + np.random.laplace(loc=0, scale=sensitivity / epsilon)
 
         elapsed_time = time.time() - start_time

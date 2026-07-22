@@ -278,3 +278,19 @@ export async function apiRunStreaming(
 export function apiExplain(payload: unknown) {
   return postJson('/api/explain', payload);
 }
+
+/**
+ * Calls /api/query to run aggregate queries with differential privacy.
+ *
+ * Request payload should contain:
+ * - csv_text: CSV data as string
+ * - dataset_filename: Original filename (optional)
+ * - queries: Array of { criterion: {a,b,c}, agg: 'average'|'median', epsilon: number }
+ * - compare_to_truth: Boolean for admin mode (include non-private results)
+ *
+ * @param payload - Aggregate query request
+ * @returns Object with a `results` array, one entry per query
+ */
+export function apiQuery(payload: unknown) {
+  return postJson('/api/query', payload);
+}

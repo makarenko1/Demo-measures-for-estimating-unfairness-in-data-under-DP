@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Upload, HelpCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import Tooltip from './Tooltip';
 import InteractiveGraph, { BarGraphData } from './InteractiveGraph';
+import { apiQuery } from '../api';
 
 export type UploadedDataset = {
   file: File;
@@ -195,6 +196,61 @@ function criteriaSetToText(criteria: CriteriaTriple[]): string {
   return lines.join("; ");
 }
 
+// Canonical display order for measure cards: Mutual Information, TVD, Repair, Contribution.
+const MEASURE_ORDER: MeasureKey[] = [
+  'mutual_information_baseline',
+  'mi_proxy_tvd',
+  'repair_maxsat',
+  'tuple_contribution',
+];
+function measureOrderIndex(key: MeasureKey): number {
+  const i = MEASURE_ORDER.indexOf(key);
+  return i === -1 ? MEASURE_ORDER.length : i;
+}
+
+/**
+ * Builds an aggregate SQL query for a fairness criterion "a independent of b, given c".
+ *  - a  → the score column being aggregated (e.g. decile_score)
+ *  - b  → the protected attribute grouped inside the subquery (e.g. race)
+ *  - c  → the admissible/given attribute the outer query groups by (e.g. age_cat)
+ * The aggregate function (AVG / MEDIAN) is chosen per query and adjusts dynamically.
+ */
+function buildAggregateQuery(
+  criterion: CriteriaTriple | undefined,
+  agg: 'average' | 'median',
+  table: string
+): string {
+  const a = (criterion?.a || '').trim();
+  const b = (criterion?.b || '').trim();
+  const c = (criterion?.c || '').trim();
+  if (!a || !b) {
+    return ''; // no criterion yet — QueryWindow renders a plain-text placeholder
+  }
+  const fn = agg === 'average' ? 'AVG' : 'MEDIAN';
+  const alias = `${agg === 'average' ? 'avg' : 'med'}_${a}`;
+  if (c) {
+    return (
+      `SELECT ${c}, ${fn}(${alias}) AS ${alias}\n` +
+      `FROM (SELECT ${b}, ${c}, ${fn}(${a}) AS ${alias}\n` +
+      `      FROM ${table} GROUP BY ${b}, ${c}) t\n` +
+      `GROUP BY ${c};`
+    );
+  }
+  return (
+    `SELECT ${fn}(${alias}) AS ${alias}\n` +
+    `FROM (SELECT ${b}, ${fn}(${a}) AS ${alias}\n` +
+    `      FROM ${table} GROUP BY ${b}) t;`
+  );
+}
+
+// Result of one aggregate query (computed by the Python backend, /api/query).
+// value = private (Laplace-noised) result; trueValue = non-private result, present only in admin mode.
+type AggQueryResult = {
+  groupLabel: string; // the "given" column name, or '' when there is none
+  valueLabel: string; // aggregated column alias
+  rows: Array<{ group: string; value: number; trueValue: number | null }>;
+};
+
 export default function LeftPanel({
   dataset,
   setDataset,
@@ -285,6 +341,28 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [collapseMeasures, setCollapseMeasures] = useState(false);
   const [collapseModels, setCollapseModels] = useState(false);
+  const [collapseQueries, setCollapseQueries] = useState(false);
+  const [modelsTab, setModelsTab] = useState<'ml_models' | 'aggregate_queries'>('ml_models');
+  const tabBarRef = useRef<HTMLDivElement | null>(null);
+  const pendingTabTopRef = useRef<number | null>(null);
+
+  // Switch tabs while keeping the tab bar at the same viewport position, so the
+  // screen doesn't jump when the (shorter/taller) other tab is rendered.
+  const switchModelsTab = (tab: 'ml_models' | 'aggregate_queries') => {
+    if (tab === modelsTab) return;
+    if (tabBarRef.current) {
+      pendingTabTopRef.current = tabBarRef.current.getBoundingClientRect().top;
+    }
+    setModelsTab(tab);
+  };
+
+  useLayoutEffect(() => {
+    if (pendingTabTopRef.current == null || !tabBarRef.current) return;
+    const newTop = tabBarRef.current.getBoundingClientRect().top;
+    const delta = newTop - pendingTabTopRef.current;
+    if (delta !== 0) window.scrollBy(0, delta);
+    pendingTabTopRef.current = null;
+  }, [modelsTab]);
 
   const columns = dataset?.columns ?? [];
   const [c1Draft, setC1Draft] = useState<CriteriaTriple>({ a: '', b: '', c: '' });
@@ -292,6 +370,83 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const criteria1Text = useMemo(() => formatCriteriaList(criteria1), [criteria1]);
   const criteria2Text = useMemo(() => formatCriteriaList(criteria2), [criteria2]);
+
+  // Aggregate Queries tab: per-query aggregate function choice and derived SQL.
+  const [aggFn1, setAggFn1] = useState<'average' | 'median'>('average');
+  const [aggFn2, setAggFn2] = useState<'average' | 'median'>('average');
+  const [queryEps1, setQueryEps1] = useState('10');
+  const [queryEps2, setQueryEps2] = useState('10');
+  const [runningQueries, setRunningQueries] = useState(false);
+  const [queryResults, setQueryResults] = useState<{ q1: AggQueryResult | null; q2: AggQueryResult | null } | null>(null);
+  const [queryError, setQueryError] = useState<string | null>(null);
+
+  const tableName = useMemo(() => {
+    // Use the uploaded filename without its extension (e.g. "adult.csv" -> "adult").
+    const base = (dataset?.file.name ?? '').replace(/\.[^./\\]+$/, '').trim();
+    return base || 'dataset';
+  }, [dataset]);
+
+  // Only the first criterion of each set is used (per requirements).
+  const aggregateQuery1 = useMemo(
+    () => buildAggregateQuery(criteria1[0], aggFn1, tableName),
+    [criteria1, aggFn1, tableName]
+  );
+  const aggregateQuery2 = useMemo(
+    () => buildAggregateQuery(criteria2[0], aggFn2, tableName),
+    [criteria2, aggFn2, tableName]
+  );
+
+  // Attributes taken from the first criterion of each set (highlighted orange in the query).
+  const queryAttrs1 = useMemo(
+    () => [criteria1[0]?.a, criteria1[0]?.b, criteria1[0]?.c].filter(Boolean) as string[],
+    [criteria1]
+  );
+  const queryAttrs2 = useMemo(
+    () => [criteria2[0]?.a, criteria2[0]?.b, criteria2[0]?.c].filter(Boolean) as string[],
+    [criteria2]
+  );
+
+  // Both queries need a dataset and a valid first criterion in each set.
+  const canRunQueries =
+    !!dataset && !!criteria1[0]?.a && !!criteria1[0]?.b && !!criteria2[0]?.a && !!criteria2[0]?.b;
+
+  // Clear stale results whenever the queries change, so the shown table always
+  // matches the shown query (results only appear right after a run).
+  useEffect(() => {
+    setQueryResults(null);
+    setQueryError(null);
+  }, [aggFn1, aggFn2, queryEps1, queryEps2, criteria1, criteria2, dataset]);
+
+  const handleRunQueries = async () => {
+    if (!dataset || runningQueries) return;
+    setRunningQueries(true);
+    setQueryError(null);
+    try {
+      const eps1 = Number(queryEps1);
+      const eps2 = Number(queryEps2);
+      if (!Number.isFinite(eps1) || eps1 <= 0) throw new Error('Query 1: ε must be a positive number.');
+      if (!Number.isFinite(eps2) || eps2 <= 0) throw new Error('Query 2: ε must be a positive number.');
+
+      const csv_text = await dataset.file.text();
+      const payload = {
+        csv_text,
+        dataset_filename: dataset.file.name,
+        compare_to_truth: compareToTruth,
+        queries: [
+          { criterion: criteria1[0], agg: aggFn1, epsilon: eps1 },
+          { criterion: criteria2[0], agg: aggFn2, epsilon: eps2 },
+        ],
+      };
+      const res = (await apiQuery(payload)) as { results?: AggQueryResult[] };
+      const [q1 = null, q2 = null] = res.results ?? [];
+      setQueryResults({ q1, q2 });
+    } catch (e: any) {
+      setQueryError(e?.message ?? 'Failed to run queries.');
+      setQueryResults(null);
+    } finally {
+      setRunningQueries(false);
+    }
+  };
 
   const onPickFile = async (file: File) => {
     setParseError(null);
@@ -862,13 +1017,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           {/* Cards flex to fill available width; on narrow viewports, allow horizontal scroll. */}
           <div className="mt-4 flex flex-nowrap gap-2 overflow-x-auto">
             {[...results.measures]
-              .sort((a, b) => {
-                // Mutual Information should be displayed leftmost.
-                const ak = a.measureKey === 'mutual_information_baseline' ? -1 : 0;
-                const bk = b.measureKey === 'mutual_information_baseline' ? -1 : 0;
-                if (ak !== bk) return ak - bk;
-                return a.title.localeCompare(b.title);
-              })
+              .sort((a, b) => measureOrderIndex(a.measureKey) - measureOrderIndex(b.measureKey))
               .map((m) => (
               <div key={m.measureKey} className="flex-1 basis-0 min-w-[260px]">
                 <InteractiveGraph
@@ -904,11 +1053,43 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
       <div className="divider" />
 
-      {/* Models */}
+      {/* Models / Aggregate queries tabs */}
       <div className="mt-6">
+        {/* Tab bar */}
+        <div ref={tabBarRef} className="flex w-full gap-2 border-b border-white/10" role="tablist" aria-label="Analysis method">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={modelsTab === 'ml_models'}
+            className={`flex-1 basis-0 text-center px-4 py-2 text-3xl font-extrabold rounded-t-xl transition-colors ${
+              modelsTab === 'ml_models'
+                ? 'text-white bg-white/10 border-b-2 border-white'
+                : 'text-white/50 hover:text-white/80'
+            }`}
+            onClick={() => switchModelsTab('ml_models')}
+          >
+            Machine Learning Models
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={modelsTab === 'aggregate_queries'}
+            className={`flex-1 basis-0 text-center px-4 py-2 text-3xl font-extrabold rounded-t-xl transition-colors ${
+              modelsTab === 'aggregate_queries'
+                ? 'text-white bg-white/10 border-b-2 border-white'
+                : 'text-white/50 hover:text-white/80'
+            }`}
+            onClick={() => switchModelsTab('aggregate_queries')}
+          >
+            Aggregate Queries
+          </button>
+        </div>
+
+        {/* Machine Learning Models tab */}
+        {modelsTab === 'ml_models' && (
+        <div className="mt-4">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h3 className="text-3xl font-extrabold text-white">Machine Learning Models</h3>
             <p className="mt-1 text-2xl text-white/90"><span className="light-black"><span className="text-white/65">Choose models for comparing the unfairness in their results with the measures scores.</span></span></p>
           </div>
           <button
@@ -969,10 +1150,81 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           </div>
           </div>
         )}
+        </div>
+        )}
+
+        {/* Aggregate Queries tab */}
+        {modelsTab === 'aggregate_queries' && (
+        <div className="mt-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <p className="mt-1 text-2xl text-white/90"><span className="text-white/65">Aggregate queries derived from the first criterion of each set. Execute the queries to see how the results differ.</span></p>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setCollapseQueries((v) => !v)}
+            aria-label={collapseQueries ? 'Expand query parameters' : 'Collapse query parameters'}
+          >
+            {collapseQueries ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+            <span className="text-2xl font-semibold">{collapseQueries ? 'Expand' : 'Collapse'}</span>
+          </button>
+        </div>
+
+        {!collapseQueries && (
+        <div className="mt-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <QueryWindow
+              title="Query 1"
+              query={aggregateQuery1}
+              agg={aggFn1}
+              onAggChange={setAggFn1}
+              epsilon={queryEps1}
+              onEpsilonChange={setQueryEps1}
+              attrs={queryAttrs1}
+              result={queryResults?.q1 ?? null}
+              compareToTruth={compareToTruth}
+            />
+            <QueryWindow
+              title="Query 2"
+              query={aggregateQuery2}
+              agg={aggFn2}
+              onAggChange={setAggFn2}
+              epsilon={queryEps2}
+              onEpsilonChange={setQueryEps2}
+              attrs={queryAttrs2}
+              result={queryResults?.q2 ?? null}
+              compareToTruth={compareToTruth}
+            />
+          </div>
+
+          {/* Run Queries button */}
+          <div className="mt-6">
+            <button
+              type="button"
+              className="btn-run-models w-full"
+              disabled={!canRunQueries || runningQueries}
+              onClick={handleRunQueries}
+              title={!canRunQueries ? 'Upload dataset and add at least one criterion to each set' : undefined}
+            >
+              <PlayIcon spinning={runningQueries} />
+              {runningQueries ? 'Running Queries…' : 'Run Queries'}
+            </button>
+            {!canRunQueries && (
+              <p className="mt-2 text-base text-white/55">
+                Tip: upload a CSV and add at least one criterion to each set.
+              </p>
+            )}
+            {queryError && <p className="mt-2 text-base text-rose-300">{queryError}</p>}
+          </div>
+        </div>
+        )}
+        </div>
+        )}
       </div>
 
       {/* Run Models button */}
-      {!collapseModels && (
+      {modelsTab === 'ml_models' && !collapseModels && (
         <div className="mt-6">
           <button
             type="button"
@@ -993,7 +1245,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       )}
 
       {/* Models Results */}
-      {results && results.models && results.models.length > 0 && (
+      {modelsTab === 'ml_models' && results && results.models && results.models.length > 0 && (
         <div className="mt-6">
           {/* Model histograms, styled exactly like measure histograms */}
           <div className="mt-4 flex flex-nowrap gap-2 overflow-x-auto justify-center">
@@ -1030,6 +1282,110 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               </div>
             </div>
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// SQL keywords / functions for lightweight highlighting inside a query window.
+const SQL_FUNCS = new Set(['AVG', 'MEDIAN', 'SUM', 'COUNT', 'MIN', 'MAX']);
+
+// Highlights the attributes taken from the criteria (a, b, c) in orange and aggregate
+// functions in green; SQL keywords keep the default text color.
+function SqlHighlight({ code, attrs = [] }: { code: string; attrs?: string[] }) {
+  const attrSet = new Set(attrs.filter(Boolean));
+  // Split while keeping whitespace and punctuation as their own tokens.
+  const tokens = code.split(/(\s+|[(),;])/);
+  return (
+    <>
+      {tokens.map((tok, i) => {
+        if (attrSet.has(tok)) return <span key={i} className="text-orange-400 font-semibold">{tok}</span>;
+        if (SQL_FUNCS.has(tok.toUpperCase())) return <span key={i} className="text-emerald-400 font-semibold">{tok}</span>;
+        return <span key={i}>{tok}</span>;
+      })}
+    </>
+  );
+}
+
+function QueryWindow({
+  title,
+  query,
+  agg,
+  onAggChange,
+  epsilon,
+  onEpsilonChange,
+  attrs,
+  result,
+  compareToTruth,
+}: {
+  title: string;
+  query: string;
+  agg: 'average' | 'median';
+  onAggChange: (v: 'average' | 'median') => void;
+  epsilon: string;
+  onEpsilonChange: (v: string) => void;
+  attrs: string[];
+  result?: AggQueryResult | null;
+  compareToTruth: boolean;
+}) {
+  const fmt = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? n.toFixed(3) : '—');
+  const colSpan = 1 + (result?.groupLabel ? 1 : 0) + (compareToTruth ? 1 : 0);
+  return (
+    <div className="rounded-2xl border border-white/10 bg-slate-900/40 overflow-hidden">
+      <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-white/10 bg-white/5">
+        <span className="text-2xl font-bold text-white">{title}</span>
+        <div className="inline-flex rounded-full border border-white/15 bg-black/20 p-0.5" role="group" aria-label="Aggregate function">
+          {(['average', 'median'] as const).map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              aria-pressed={agg === opt}
+              onClick={() => onAggChange(opt)}
+              className={`px-3 py-1 text-xl font-semibold rounded-full transition-colors capitalize ${
+                agg === opt ? 'bg-white/15 text-white' : 'text-white/55 hover:text-white/85'
+              }`}
+            >
+              {opt}
+            </button>
+          ))}
+        </div>
+      </div>
+      {query ? (
+        <pre className="p-4 overflow-x-auto text-xl leading-relaxed font-mono text-white/90 whitespace-pre">
+          <SqlHighlight code={query} attrs={attrs} />
+        </pre>
+      ) : (
+        <p className="p-4 text-xl text-white/65">Add a criterion to this set to generate a query.</p>
+      )}
+      <div className="px-4 pb-3">
+        <EpsilonControl value={epsilon} onChange={onEpsilonChange} />
+      </div>
+      {result && (
+        <div className="border-t border-white/10 p-4 overflow-x-auto">
+          <table className="text-xl text-white/90">
+            <thead>
+              <tr className="text-left text-white/55">
+                {result.groupLabel && <th className="pr-8 pb-1 font-semibold">{result.groupLabel}</th>}
+                <th className="pr-8 pb-1 font-semibold">{compareToTruth ? `${result.valueLabel} (noisy)` : result.valueLabel}</th>
+                {compareToTruth && <th className="pb-1 font-semibold">{`${result.valueLabel} (true)`}</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {result.rows.map((r, i) => (
+                <tr key={i} className="border-t border-white/5">
+                  {result.groupLabel && <td className="pr-8 py-1">{r.group}</td>}
+                  <td className="pr-8 py-1 font-mono">{fmt(r.value)}</td>
+                  {compareToTruth && <td className="py-1 font-mono text-white/70">{fmt(r.trueValue)}</td>}
+                </tr>
+              ))}
+              {result.rows.length === 0 && (
+                <tr>
+                  <td className="py-1 text-white/55" colSpan={colSpan}>No rows.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       )}
     </div>

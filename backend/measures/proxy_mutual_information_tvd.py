@@ -42,6 +42,8 @@ class ProxyMutualInformationTVD:
         start_time = time.time()
 
         tvd_proxy = 0.0
+        # L1 sensitivity used for the Laplace mechanism (set when epsilon is given).
+        self.last_sensitivity = None
 
         for criterion in fairness_criteria:
             if len(criterion) not in [2, 3]:
@@ -66,6 +68,7 @@ class ProxyMutualInformationTVD:
         if epsilon is not None:
             n = len(self.dataset)
             sensitivity = len(fairness_criteria) * 16 / n
+            self.last_sensitivity = sensitivity
             tvd_proxy = tvd_proxy + np.random.laplace(loc=0, scale=sensitivity / epsilon)
 
         elapsed_time = time.time() - start_time

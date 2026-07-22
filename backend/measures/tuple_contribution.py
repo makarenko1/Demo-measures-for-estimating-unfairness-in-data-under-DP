@@ -35,6 +35,8 @@ class TupleContribution:
 
         contribution = 0.0
         min_a_count = None
+        # L1 sensitivity used for the Laplace mechanism (set when epsilon is given).
+        self.last_sensitivity = None
 
         for criterion in fairness_criteria:
             if len(criterion) not in [2, 3]:
@@ -70,6 +72,7 @@ class TupleContribution:
                 sensitivity = len(fairness_criteria) * (7 * k / n)
             else:
                 sensitivity = len(fairness_criteria) * (3 * k / n)
+            self.last_sensitivity = sensitivity
             contribution = contribution + np.random.laplace(loc=0.0, scale=sensitivity / float(epsilon))
 
         elapsed_time = time.time() - start_time

@@ -387,76 +387,6 @@ def _verify_one_model(
     return float(np.mean(gaps)) if gaps else 0.0
 
 
-def _get_healthcare_model_values(model_key: str, compare_to_truth: bool) -> Optional[dict]:
-    """
-    Returns hardcoded healthcare dataset model values from the histogram.
-    Returns dict with 'values' and optionally 'trueValues' keys, or None if not applicable.
-    """
-    healthcare_values = {
-        "random_forest": {
-            "values": [0.206, 0.16],  # noisy values for criteria set 1, 2
-            "trueValues": [0.248, 0.175] if compare_to_truth else None,
-        },
-        "neural_network": {
-            "values": [0.346, 0.318],  # noisy values for criteria set 1, 2
-            "trueValues": [0.411, 0.202] if compare_to_truth else None,
-        },
-    }
-    return healthcare_values.get(model_key)
-
-def _criteria_matches_healthcare_precomputed(criteria_set: list[list[str]]) -> bool:
-    """
-    Check if a criteria set matches one of the healthcare precomputed criteria.
-    
-    Healthcare precomputed criteria: 
-      - Criteria set 1: "race" independent of "smoker", given "complications"
-      - Criteria set 2: "age_group" independent of "smoker", given "complications"
-    """
-    if not criteria_set or len(criteria_set) == 0:
-        return False
-    
-    # For a single criteria set, check if it matches either precomputed criterion
-    if len(criteria_set) == 1:
-        criterion = criteria_set[0]
-        if len(criterion) < 2:
-            return False
-        a, b = criterion[0].lower(), criterion[1].lower()
-        c = criterion[2].lower() if len(criterion) > 2 else ""
-        
-        # Check against healthcare criteria
-        return (
-            (a == "race" and b == "smoker" and c == "complications") or
-            (a == "age_group" and b == "smoker" and c == "complications")
-        )
-    
-    return False
-
-
-def _is_healthcare_precomputed(dataset_filename: str, crit1: list[list[str]], crit2: list[list[str]]) -> bool:
-    """
-    Check if we should use precomputed healthcare model values.
-    Requires: healthcare in filename AND both criteria sets match the precomputed ones.
-    """
-    if "healthcare" not in dataset_filename.lower():
-        return False
-    
-    # Check if criteria set 1 matches one of the healthcare precomputed criteria
-    crit1_match = _criteria_matches_healthcare_precomputed(crit1)
-    crit2_match = _criteria_matches_healthcare_precomputed(crit2)
-    
-    # Both criteria sets must match (they can be in any order)
-    if not (crit1_match and crit2_match):
-        return False
-    
-    # Make sure they're different criteria (not the same one twice)
-    if crit1 == crit2:
-        return False
-    
-    return True
-
-
-
-
 def verify_models_for_criteria_sets(
     df_full: pd.DataFrame,
     criteria_set1: list[list[str]],
@@ -468,32 +398,19 @@ def verify_models_for_criteria_sets(
 ) -> list[dict]:
     out: list[dict] = []
 
-    # Check if we should use precomputed healthcare values
-    use_precomputed_healthcare = _is_healthcare_precomputed(dataset_filename, criteria_set1, criteria_set2)
-
     for m in models:
         title = "Random Forest" if m == "random_forest" else "Neural Network"
         eps = (model_eps or {}).get(m)
 
-        # Use hardcoded values if applicable
-        if use_precomputed_healthcare:
-            healthcare_vals = _get_healthcare_model_values(m, compare_to_truth)
-            if healthcare_vals:
-                values = healthcare_vals["values"]
-                true_values = healthcare_vals.get("trueValues")
-            else:
-                values = [0.0, 0.0]
-                true_values = None
-        else:
-            noisy1 = _verify_one_model(df_full, criteria_set1, m, epsilon=eps, dataset_filename=dataset_filename)
-            noisy2 = _verify_one_model(df_full, criteria_set2, m, epsilon=eps, dataset_filename=dataset_filename)
-            values = [max(0.0, noisy1), max(0.0, noisy2)]
+        noisy1 = _verify_one_model(df_full, criteria_set1, m, epsilon=eps, dataset_filename=dataset_filename)
+        noisy2 = _verify_one_model(df_full, criteria_set2, m, epsilon=eps, dataset_filename=dataset_filename)
+        values = [max(0.0, noisy1), max(0.0, noisy2)]
 
-            true_values = None
-            if compare_to_truth:
-                t1 = _verify_one_model(df_full, criteria_set1, m, epsilon=None, dataset_filename=dataset_filename)
-                t2 = _verify_one_model(df_full, criteria_set2, m, epsilon=None, dataset_filename=dataset_filename)
-                true_values = [max(0.0, t1), max(0.0, t2)]
+        true_values = None
+        if compare_to_truth:
+            t1 = _verify_one_model(df_full, criteria_set1, m, epsilon=None, dataset_filename=dataset_filename)
+            t2 = _verify_one_model(df_full, criteria_set2, m, epsilon=None, dataset_filename=dataset_filename)
+            true_values = [max(0.0, t1), max(0.0, t2)]
 
         out.append(
             {

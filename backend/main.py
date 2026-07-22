@@ -115,6 +115,21 @@ class ExplainRequest(BaseModel):
     measure_key: Optional[str] = None
 
 
+class AggQuerySpec(BaseModel):
+    """One aggregate query: the (first) criterion of a set, its aggregate function, and ε."""
+    criterion: CriteriaTriple
+    agg: Literal["average", "median"] = "average"
+    epsilon: float = Field(..., gt=0.0)  # privacy budget (must be positive)
+
+
+class AggQueryRequest(BaseModel):
+    """Request to run aggregate queries with differential privacy."""
+    csv_text: str
+    dataset_filename: str = ""
+    queries: list[AggQuerySpec]
+    compare_to_truth: bool = False
+
+
 app = FastAPI(title="DP Unfairness Demo Backend")
 
 # Cache the most recently uploaded dataset (via /api/run) so /api/explain can
@@ -206,72 +221,17 @@ def _avg_measure_value(total: float, n: int) -> float:
     return float(total) / float(max(1, n))
 
 
-def _get_healthcare_model_values(model_key: str, compare_to_truth: bool) -> Optional[dict]:
-    """
-    Returns hardcoded healthcare dataset model values from the histogram.
-    Returns dict with 'values' and optionally 'trueValues' keys, or None if not applicable.
-    """
-    healthcare_values = {
-        "random_forest": {
-            "values": [0.206, 0.16],  # noisy values for criteria set 1, 2
-            "trueValues": [0.248, 0.175] if compare_to_truth else None,
-        },
-        "neural_network": {
-            "values": [0.346, 0.318],  # noisy values for criteria set 1, 2
-            "trueValues": [0.411, 0.202] if compare_to_truth else None,
-        },
-    }
-    return healthcare_values.get(model_key)
+def _laplace_std(sensitivity: Optional[float], epsilon: Optional[float], n_crit: int) -> Optional[float]:
+    """Std of the DP Laplace noise on the displayed (per-criterion averaged) measure value.
 
-
-def _criteria_matches_healthcare_precomputed(criteria_set: list[list[str]]) -> bool:
+    Each measure adds Laplace(scale = sensitivity / epsilon) to the total over the criteria,
+    which is then divided by the number of criteria for display. Laplace(scale=b) has
+    std = sqrt(2) * b, so the displayed std = sqrt(2) * sensitivity / (epsilon * n_crit).
+    Returns None when no noise is applied (e.g. epsilon missing).
     """
-    Check if the criteria set matches the precomputed healthcare criteria.
-    Healthcare precomputed criteria: 
-      - Criteria set 1: "race" independent of "smoker", given "complications"
-      - Criteria set 2: "age_group" independent of "smoker", given "complications"
-    """
-    if not criteria_set or len(criteria_set) == 0:
-        return False
-    
-    # For a single criteria set, check if it matches either precomputed criterion
-    if len(criteria_set) == 1:
-        criterion = criteria_set[0]
-        if len(criterion) < 2:
-            return False
-        a, b = criterion[0].lower(), criterion[1].lower()
-        c = criterion[2].lower() if len(criterion) > 2 else ""
-        
-        # Check against healthcare criteria
-        return (
-            (a == "race" and b == "smoker" and c == "complications") or
-            (a == "age_group" and b == "smoker" and c == "complications")
-        )
-    
-    return False
-
-
-def _is_healthcare_precomputed(dataset_filename: str, crit1: list[list[str]], crit2: list[list[str]]) -> bool:
-    """
-    Check if we should use precomputed healthcare values.
-    Requires: healthcare in filename AND both criteria sets match the precomputed ones.
-    """
-    if "healthcare" not in dataset_filename.lower():
-        return False
-    
-    # Check if criteria set 1 matches one of the healthcare precomputed criteria
-    crit1_match = _criteria_matches_healthcare_precomputed(crit1)
-    crit2_match = _criteria_matches_healthcare_precomputed(crit2)
-    
-    # Both criteria sets must match (they can be in any order)
-    if not (crit1_match and crit2_match):
-        return False
-    
-    # Make sure they're different criteria (not the same one twice)
-    if crit1 == crit2:
-        return False
-    
-    return True
+    if sensitivity is None or epsilon is None or float(epsilon) <= 0 or n_crit <= 0:
+        return None
+    return float((2.0 ** 0.5) * float(sensitivity) / (float(epsilon) * n_crit))
 
 
 def _truncate_negative(value: float) -> float:
@@ -290,30 +250,87 @@ def _laplace_noisy_nonnegative(value: float, epsilon: float) -> float:
     return _truncate_negative(noisy)
 
 
-def _get_healthcare_values(measure_key: str, compare_to_truth: bool) -> Optional[dict]:
+def _run_aggregate_query(df: pd.DataFrame, spec: "AggQuerySpec", compare_to_truth: bool) -> dict:
+    """Execute one aggregate query for a fairness criterion "a independent of b, given c".
+
+      - a: the score column being aggregated (e.g. decile_score)
+      - b: the protected attribute grouped inside the subquery (e.g. race)
+      - c: the admissible/given attribute the outer query groups by (e.g. age_cat); optional
+
+    Differential privacy is applied by adding Laplace(scale = sensitivity / ε) noise to each
+    output group. Sensitivity is derived per query from the observed range of a (range = max - min):
+      - average: sensitivity = range / group_size  (e.g. Adult income>50K ∈ {0,1} -> 1/n;
+                 Compas decile_score ∈ [1,10] -> 9/n)
+      - median:  sensitivity = range + 1           (e.g. Compas decile_score -> 10)
+    where group_size is the number of contributing rows for that output group.
+    Non-private (true) values are included only when compare_to_truth is set (admin mode).
     """
-    Returns hardcoded healthcare dataset measure values from the histogram.
-    Returns dict with 'values' and optionally 'trueValues' keys, or None if not applicable.
-    """
-    healthcare_values = {
-        "mutual_information_baseline": {
-            "values": [0.07, 0.086],  # noisy values for criteria set 1, 2
-            "trueValues": [0.067, 0.029] if compare_to_truth else None,
-        },
-        "mi_proxy_tvd": {
-            "values": [0.034, 0.013],  # noisy values for criteria set 1, 2
-            "trueValues": [0.022, 0.0] if compare_to_truth else None,
-        },
-        "repair_maxsat": {
-            "values": [35.157, 34.164],  # noisy values for criteria set 1, 2
-            "trueValues": [36.0, 35.0] if compare_to_truth else None,
-        },
-        "tuple_contribution": {
-            "values": [0.448, 0.334],  # noisy values for criteria set 1, 2
-            "trueValues": [0.135, 0.118] if compare_to_truth else None,
-        },
-    }
-    return healthcare_values.get(measure_key)
+    a = (spec.criterion.a or "").strip()
+    b = (spec.criterion.b or "").strip()
+    c = (spec.criterion.c or "").strip()
+    agg = spec.agg
+    eps = float(spec.epsilon)
+
+    if not a or not b:
+        raise HTTPException(status_code=400, detail="Each query needs at least columns a and b.")
+    for col in [a, b] + ([c] if c else []):
+        if col not in df.columns:
+            raise HTTPException(status_code=400, detail=f"Column '{col}' not found in dataset.")
+
+    value_label = f"{'avg' if agg == 'average' else 'med'}_{a}"
+    group_label = c or ""
+
+    # Keep only rows where the aggregated column is numeric.
+    a_num = pd.to_numeric(df[a], errors="coerce")
+    mask = a_num.notna()
+    cols = [b] + ([c] if c else [])
+    sub = df.loc[mask, cols].copy()
+    sub["_a"] = a_num[mask].astype(float)
+
+    if sub.empty:
+        return {"groupLabel": group_label, "valueLabel": value_label, "rows": []}
+
+    rng = float(sub["_a"].max() - sub["_a"].min())
+    if rng < 0:
+        rng = 0.0
+
+    def _agg(series: pd.Series) -> float:
+        return float(series.mean() if agg == "average" else series.median())
+
+    def _sensitivity(group_size: int) -> float:
+        if agg == "average":
+            return (rng / group_size) if group_size > 0 else 0.0
+        return rng + 1.0  # median
+
+    def _noisy(true_value: float, group_size: int) -> float:
+        scale = _sensitivity(group_size) / eps
+        noise = float(np.random.laplace(loc=0.0, scale=scale)) if scale > 0 else 0.0
+        return true_value + noise
+
+    rows: list[dict] = []
+    if c:
+        # Inner: aggregate a over each (b, c) group. Outer: aggregate those per c.
+        inner = sub.groupby([b, c])["_a"].apply(_agg).reset_index()
+        for cval, grp in inner.groupby(c):
+            true_value = _agg(grp["_a"])
+            group_size = int((sub[c] == cval).sum())
+            rows.append({
+                "group": str(cval),
+                "value": _noisy(true_value, group_size),
+                "trueValue": true_value if compare_to_truth else None,
+            })
+        rows.sort(key=lambda r: r["group"])
+    else:
+        inner = sub.groupby([b])["_a"].apply(_agg)
+        true_value = _agg(inner)
+        group_size = int(len(sub))
+        rows.append({
+            "group": "(all)",
+            "value": _noisy(true_value, group_size),
+            "trueValue": true_value if compare_to_truth else None,
+        })
+
+    return {"groupLabel": group_label, "valueLabel": value_label, "rows": rows}
 
 
 @app.post("/api/run")
@@ -350,9 +367,6 @@ def run(req: RunRequest, request: Request):
                 f"Columns: {len(df.columns)}",
             ]
 
-            # Check if we should use precomputed healthcare values
-            use_precomputed_healthcare = _is_healthcare_precomputed(req.dataset_filename, crit1, crit2)
-
             # Build a mapping of measure key to measure config, preserving request order
             measure_map = {i: m for i, m in enumerate(req.measures)}
             
@@ -370,6 +384,12 @@ def run(req: RunRequest, request: Request):
                 }.get(key, key)
 
                 if key == "repair_maxsat":
+                    # Repair adds Laplace noise with sensitivity = 2 * len(criteria) (drawn once),
+                    # so the displayed std = sqrt(2) * 2 / epsilon for each set.
+                    repair_std = [
+                        _laplace_std(2 * len(crit1), m.epsilon, len(crit1)),
+                        _laplace_std(2 * len(crit2), m.epsilon, len(crit2)),
+                    ]
                     # For repair, insert an entry now with 0 values, then stream updates below
                     repair_entry = {
                         "measureKey": key,
@@ -378,6 +398,7 @@ def run(req: RunRequest, request: Request):
                             "categories": ["Criteria set 1", "Criteria set 2"],
                             "values": [0.0, 0.0],
                             "trueValues": None,
+                            "stdValues": repair_std,
                         },
                     }
                     all_results.append(repair_entry)
@@ -388,72 +409,54 @@ def run(req: RunRequest, request: Request):
 
                 # Handle non-repair measures (calculate and yield immediately)
                 if key == "mutual_information_baseline":
-                    if use_precomputed_healthcare:
-                        healthcare_vals = _get_healthcare_values(key, req.compare_to_truth)
-                        if healthcare_vals:
-                            values = healthcare_vals["values"]
-                            true_values = healthcare_vals.get("trueValues")
-                        else:
-                            values = [0.0, 0.0]
-                            true_values = None
+                    algo = MutualInformation(data=df)
+                    mi1_total = algo.calculate(crit1, epsilon=float(m.epsilon), encode_and_clean=False)
+                    sens1 = getattr(algo, "last_sensitivity", None)
+                    mi2_total = algo.calculate(crit2, epsilon=float(m.epsilon), encode_and_clean=False)
+                    sens2 = getattr(algo, "last_sensitivity", None)
+                    v1 = _avg_measure_value(mi1_total, len(crit1))
+                    v2 = _avg_measure_value(mi2_total, len(crit2))
+                    if req.compare_to_truth:
+                        t1_total = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
+                        t2_total = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
+                        t1 = _avg_measure_value(t1_total, len(crit1))
+                        t2 = _avg_measure_value(t2_total, len(crit2))
+                        true_values = [_truncate_negative(float(t1)), _truncate_negative(float(t2))]
                     else:
-                        algo = MutualInformation(data=df)
-                        mi1_total = algo.calculate(crit1, epsilon=float(m.epsilon), encode_and_clean=False)
-                        mi2_total = algo.calculate(crit2, epsilon=float(m.epsilon), encode_and_clean=False)
-                        v1 = _avg_measure_value(mi1_total, len(crit1))
-                        v2 = _avg_measure_value(mi2_total, len(crit2))
-                        if req.compare_to_truth:
-                            t1_total = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
-                            t2_total = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
-                            t1 = _avg_measure_value(t1_total, len(crit1))
-                            t2 = _avg_measure_value(t2_total, len(crit2))
-                            true_values = [_truncate_negative(float(t1)), _truncate_negative(float(t2))]
-                        else:
-                            true_values = None
-                        values = [_truncate_negative(float(v1)), _truncate_negative(float(v2))]
+                        true_values = None
+                    values = [_truncate_negative(float(v1)), _truncate_negative(float(v2))]
+                    std_values = [_laplace_std(sens1, m.epsilon, len(crit1)), _laplace_std(sens2, m.epsilon, len(crit2))]
 
                 elif key == "mi_proxy_tvd":
-                    if use_precomputed_healthcare:
-                        healthcare_vals = _get_healthcare_values(key, req.compare_to_truth)
-                        if healthcare_vals:
-                            values = healthcare_vals["values"]
-                            true_values = healthcare_vals.get("trueValues")
-                        else:
-                            values = [0.0, 0.0]
-                            true_values = None
+                    algo = ProxyMutualInformationTVD(data=df)
+                    v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False)
+                    sens1 = getattr(algo, "last_sensitivity", None)
+                    v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False)
+                    sens2 = getattr(algo, "last_sensitivity", None)
+                    values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
+                    if req.compare_to_truth:
+                        t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
+                        t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
+                        true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
                     else:
-                        algo = ProxyMutualInformationTVD(data=df)
-                        v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False)
-                        v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False)
-                        values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
-                        if req.compare_to_truth:
-                            t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
-                            t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
-                            true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
-                        else:
-                            true_values = None
+                        true_values = None
+                    std_values = [_laplace_std(sens1, m.epsilon, len(crit1)), _laplace_std(sens2, m.epsilon, len(crit2))]
 
                 else:  # tuple_contribution
-                    if use_precomputed_healthcare:
-                        healthcare_vals = _get_healthcare_values(key, req.compare_to_truth)
-                        if healthcare_vals:
-                            values = healthcare_vals["values"]
-                            true_values = healthcare_vals.get("trueValues")
-                        else:
-                            values = [0.0, 0.0]
-                            true_values = None
+                    algo = TupleContribution(data=df)
+                    k = int(m.tuple_k or 200)
+                    v1 = algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False)
+                    sens1 = getattr(algo, "last_sensitivity", None)
+                    v2 = algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False)
+                    sens2 = getattr(algo, "last_sensitivity", None)
+                    values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
+                    if req.compare_to_truth:
+                        t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False)
+                        t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False)
+                        true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
                     else:
-                        algo = TupleContribution(data=df)
-                        k = int(m.tuple_k or 200)
-                        v1 = algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False)
-                        v2 = algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False)
-                        values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
-                        if req.compare_to_truth:
-                            t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False)
-                            t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False)
-                            true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
-                        else:
-                            true_values = None
+                        true_values = None
+                    std_values = [_laplace_std(sens1, m.epsilon, len(crit1)), _laplace_std(sens2, m.epsilon, len(crit2))]
 
                 # Add the completed measure to results and yield immediately
                 all_results.append({
@@ -463,6 +466,7 @@ def run(req: RunRequest, request: Request):
                         "categories": ["Criteria set 1", "Criteria set 2"],
                         "values": values,
                         "trueValues": true_values,
+                        "stdValues": std_values,
                     },
                 })
                 yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
@@ -481,14 +485,6 @@ def run(req: RunRequest, request: Request):
                 
                 if repair_entry is None:
                     continue
-                
-                if use_precomputed_healthcare:
-                    healthcare_vals = _get_healthcare_values("repair_maxsat", req.compare_to_truth)
-                    if healthcare_vals:
-                        repair_entry["main"]["values"] = healthcare_vals["values"]
-                        repair_entry["main"]["trueValues"] = healthcare_vals.get("trueValues")
-                        yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
-                        continue
                 
                 algo = ProxyRepairMaxSat(data=df)
                 v1_running: float = 0.0
@@ -683,6 +679,26 @@ def explain(req: ExplainRequest):
     return {"explanation": explanation}
 
 
+@app.post("/api/query")
+def run_queries(req: AggQueryRequest):
+    """Run aggregate queries with differential privacy.
+
+    Returns one result per query: {groupLabel, valueLabel, rows:[{group, value, trueValue}]}.
+    `value` is the private (Laplace-noised) result; `trueValue` is the non-private result and is
+    only populated when compare_to_truth (admin mode) is set.
+    """
+    try:
+        df = pd.read_csv(io.StringIO(req.csv_text))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
+
+    global _LAST_DF
+    _LAST_DF = df.copy()
+
+    results = [_run_aggregate_query(df, spec, req.compare_to_truth) for spec in req.queries]
+    return {"results": results}
+
+
 @app.post("/run")
 def run_compat(req: RunRequest):
     return run(req)
@@ -690,3 +706,7 @@ def run_compat(req: RunRequest):
 @app.post("/explain")
 def explain_compat(req: ExplainRequest):
     return explain(req)
+
+@app.post("/query")
+def run_queries_compat(req: AggQueryRequest):
+    return run_queries(req)
