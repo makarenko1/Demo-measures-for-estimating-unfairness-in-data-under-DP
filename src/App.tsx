@@ -126,6 +126,13 @@ export default function App() {
       repair_maxsat: "10",
       tuple_contribution: "10",
     },
+    iterations: {
+      // Default number of DP repetitions to average over (std reported at the end)
+      mutual_information_baseline: "5",
+      mi_proxy_tvd: "5",
+      repair_maxsat: "5",
+      tuple_contribution: "5",
+    },
     tupleK: 200,                       // Number of top tuples for contribution measure
   });
 
@@ -210,11 +217,15 @@ export default function App() {
         criteria2,
         compare_to_truth: compareToTruth,
         models: [], // no models for measures-only run
-        measures: enabledMeasureKeys.map((k) => ({
-          key: k,
-          epsilon: eps[k],
-          tuple_k: k === "tuple_contribution" ? measures.tupleK : undefined,
-        })),
+        measures: enabledMeasureKeys.map((k) => {
+          const iters = Math.floor(Number(measures.iterations?.[k] ?? "5"));
+          return {
+            key: k,
+            epsilon: eps[k],
+            tuple_k: k === "tuple_contribution" ? measures.tupleK : undefined,
+            iterations: Number.isFinite(iters) && iters >= 1 ? iters : 5,
+          };
+        }),
         dataset_filename: dataset.file.name,
       };
 

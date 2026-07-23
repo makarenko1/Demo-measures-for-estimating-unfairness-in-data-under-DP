@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Plus, Upload, HelpCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import Tooltip from './Tooltip';
 import InteractiveGraph, { BarGraphData } from './InteractiveGraph';
-import { apiQueryStreaming } from '../api';
+import { apiQuery } from '../api';
 
 export type UploadedDataset = {
   file: File;
@@ -19,6 +19,7 @@ export type MeasureKey = 'mi_proxy_tvd' | 'repair_maxsat' | 'tuple_contribution'
 export type MeasureConfigState = {
   enabled: Record<MeasureKey, boolean>;
   epsilon: Record<MeasureKey, string>; // validated 0..10
+  iterations: Record<MeasureKey, string>; // DP repetitions to average over (default 5)
   tupleK: number;
 };
 
@@ -312,7 +313,7 @@ function buildQueryDescription(
 type AggQueryResult = {
   groupLabel: string; // the "given" column name, or '' when there is none
   valueLabel: string; // aggregated column alias
-  rows: Array<{ group: string; value: number; trueValue: number | null; std?: number | null }>;
+  rows: Array<{ group: string; value: number; trueValue: number | null }>;
 };
 
 export default function LeftPanel({
@@ -440,8 +441,6 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [aggFn2, setAggFn2] = useState<'average' | 'median'>('average');
   const [queryEps1, setQueryEps1] = useState('10');
   const [queryEps2, setQueryEps2] = useState('10');
-  const [queryIter1, setQueryIter1] = useState('5');
-  const [queryIter2, setQueryIter2] = useState('5');
   const [runningQueries, setRunningQueries] = useState(false);
   const [queryResults, setQueryResults] = useState<{ q1: AggQueryResult | null; q2: AggQueryResult | null } | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
@@ -485,7 +484,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     setQueryResults(null);
     setQueryError(null);
-  }, [aggFn1, aggFn2, queryEps1, queryEps2, queryIter1, queryIter2, criteria1, criteria2, dataset]);
+  }, [aggFn1, aggFn2, queryEps1, queryEps2, criteria1, criteria2, dataset]);
 
   const handleRunQueries = async () => {
     if (!dataset || runningQueries) return;
@@ -496,8 +495,6 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       const eps2 = Number(queryEps2);
       if (!Number.isFinite(eps1) || eps1 <= 0) throw new Error('Query 1: ε must be a positive number.');
       if (!Number.isFinite(eps2) || eps2 <= 0) throw new Error('Query 2: ε must be a positive number.');
-      const it1 = Math.max(1, Math.floor(Number(queryIter1) || 5));
-      const it2 = Math.max(1, Math.floor(Number(queryIter2) || 5));
 
       const csv_text = await dataset.file.text();
       const payload = {
@@ -505,16 +502,13 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         dataset_filename: dataset.file.name,
         compare_to_truth: compareToTruth,
         queries: [
-          { criterion: criteria1[0], agg: aggFn1, epsilon: eps1, iterations: it1 },
-          { criterion: criteria2[0], agg: aggFn2, epsilon: eps2, iterations: it2 },
+          { criterion: criteria1[0], agg: aggFn1, epsilon: eps1 },
+          { criterion: criteria2[0], agg: aggFn2, epsilon: eps2 },
         ],
       };
-      // Stream intermediate averages (like repair); std arrives on the final message.
-      await apiQueryStreaming(payload, (partial: any) => {
-        const results = (partial?.results ?? []) as AggQueryResult[];
-        const [q1 = null, q2 = null] = results;
-        setQueryResults({ q1, q2 });
-      });
+      const res = (await apiQuery(payload)) as { results?: AggQueryResult[] };
+      const [q1 = null, q2 = null] = res.results ?? [];
+      setQueryResults({ q1, q2 });
     } catch (e: any) {
       setQueryError(e?.message ?? 'Failed to run queries.');
       setQueryResults(null);
@@ -608,6 +602,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   setMeasures({
                     enabled: { mutual_information_baseline: true, mi_proxy_tvd: true, repair_maxsat: true, tuple_contribution: true },
                     epsilon: { mutual_information_baseline: "10", mi_proxy_tvd: "10", repair_maxsat: "10", tuple_contribution: "10" },
+                    iterations: { mutual_information_baseline: "5", mi_proxy_tvd: "5", repair_maxsat: "5", tuple_contribution: "5" },
                     tupleK: 200,
                   });
                   setModels({
@@ -986,6 +981,15 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                     epsilon: { ...measures.epsilon, mutual_information_baseline: v },
                   })
                 }
+                iterations={measures.iterations.mutual_information_baseline}
+                onIterationsChange={(v) =>
+                  setMeasures({
+                    ...measures,
+                    iterations: { ...measures.iterations, mutual_information_baseline: v },
+                  })
+                }
+                showIterations={compareToTruth}
+                perIteration
               />
             )}
           </div>
@@ -1002,6 +1006,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               <EpsilonControl
                 value={measures.epsilon.mi_proxy_tvd}
                 onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, mi_proxy_tvd: v } })}
+                iterations={measures.iterations.mi_proxy_tvd}
+                onIterationsChange={(v) => setMeasures({ ...measures, iterations: { ...measures.iterations, mi_proxy_tvd: v } })}
+                showIterations={compareToTruth}
+                perIteration
               />
             )}
           </div>
@@ -1018,6 +1026,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               <EpsilonControl
                 value={measures.epsilon.repair_maxsat}
                 onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, repair_maxsat: v } })}
+                iterations={measures.iterations.repair_maxsat}
+                onIterationsChange={(v) => setMeasures({ ...measures, iterations: { ...measures.iterations, repair_maxsat: v } })}
+                showIterations={compareToTruth}
+                perIteration
               />
             )}
           </div>
@@ -1058,6 +1070,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               <EpsilonControl
                 value={measures.epsilon.tuple_contribution}
                 onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, tuple_contribution: v } })}
+                iterations={measures.iterations.tuple_contribution}
+                onIterationsChange={(v) => setMeasures({ ...measures, iterations: { ...measures.iterations, tuple_contribution: v } })}
+                showIterations={compareToTruth}
+                perIteration
               />
             )}
           </div>
@@ -1265,8 +1281,6 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               onAggChange={setAggFn1}
               epsilon={queryEps1}
               onEpsilonChange={setQueryEps1}
-              iterations={queryIter1}
-              onIterationsChange={setQueryIter1}
               attrs={queryAttrs1}
               description={queryDesc1}
               result={queryResults?.q1 ?? null}
@@ -1279,8 +1293,6 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               onAggChange={setAggFn2}
               epsilon={queryEps2}
               onEpsilonChange={setQueryEps2}
-              iterations={queryIter2}
-              onIterationsChange={setQueryIter2}
               attrs={queryAttrs2}
               description={queryDesc2}
               result={queryResults?.q2 ?? null}
@@ -1405,8 +1417,6 @@ function QueryWindow({
   onAggChange,
   epsilon,
   onEpsilonChange,
-  iterations,
-  onIterationsChange,
   attrs,
   description,
   result,
@@ -1418,8 +1428,6 @@ function QueryWindow({
   onAggChange: (v: 'average' | 'median') => void;
   epsilon: string;
   onEpsilonChange: (v: string) => void;
-  iterations: string;
-  onIterationsChange: (v: string) => void;
   attrs: string[];
   description: string;
   result?: AggQueryResult | null;
@@ -1482,14 +1490,7 @@ function QueryWindow({
         <p className="p-4 text-xl text-white/65">Add a criterion to this set to generate a query.</p>
       )}
       <div className="px-4 pb-3">
-        <EpsilonControl
-          value={epsilon}
-          onChange={onEpsilonChange}
-          iterations={iterations}
-          onIterationsChange={onIterationsChange}
-          showIterations={compareToTruth}
-          perIteration
-        />
+        <EpsilonControl value={epsilon} onChange={onEpsilonChange} />
       </div>
       {result && (
         <div className="border-t border-white/10 p-4 overflow-x-auto">
@@ -1505,12 +1506,7 @@ function QueryWindow({
               {result.rows.map((r, i) => (
                 <tr key={i} className="border-t border-white/5">
                   {result.groupLabel && <td className="pr-8 py-1">{r.group}</td>}
-                  <td className="pr-8 py-1 font-mono">
-                    {fmt(r.value)}
-                    {typeof r.std === 'number' && Number.isFinite(r.std) && (
-                      <span className="text-white/55"> ± {fmt(r.std)}</span>
-                    )}
-                  </td>
+                  <td className="pr-8 py-1 font-mono">{fmt(r.value)}</td>
                   {compareToTruth && <td className="py-1 font-mono text-white/70">{fmt(r.trueValue)}</td>}
                 </tr>
               ))}

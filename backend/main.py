@@ -73,8 +73,10 @@ class CriteriaTriple(BaseModel):
 class MeasureRequest(BaseModel):
     """Configuration for a fairness measure calculation"""
     key: MeasureKey                          # Which measure to calculate
-    epsilon: float = Field(..., ge=0.0)     # Privacy budget for differential privacy
+    epsilon: float = Field(..., ge=0.0)     # Privacy budget for differential privacy (per iteration)
     tuple_k: Optional[int] = None           # For tuple contribution: top-k tuples to consider
+    # Number of DP repetitions to average over; std across runs is reported. Defaults to 5.
+    iterations: int = Field(5, ge=1)
 
 
 class RunRequest(BaseModel):
@@ -122,9 +124,7 @@ class AggQuerySpec(BaseModel):
     """One aggregate query: the (first) criterion of a set, its aggregate function, and ε."""
     criterion: CriteriaTriple
     agg: Literal["average", "median"] = "average"
-    epsilon: float = Field(..., gt=0.0)  # privacy budget (must be positive), applied per iteration
-    # Number of DP repetitions to average over; std across runs is reported. Defaults to 5.
-    iterations: int = Field(5, ge=1)
+    epsilon: float = Field(..., gt=0.0)  # privacy budget (must be positive)
 
 
 class AggQueryRequest(BaseModel):
@@ -226,17 +226,55 @@ def _avg_measure_value(total: float, n: int) -> float:
     return float(total) / float(max(1, n))
 
 
-def _laplace_std(sensitivity: Optional[float], epsilon: Optional[float], n_crit: int) -> Optional[float]:
-    """Std of the DP Laplace noise on the displayed (per-criterion averaged) measure value.
+def _compute_measure_once(
+    key: str,
+    m: "MeasureRequest",
+    df: pd.DataFrame,
+    crit1: list,
+    crit2: list,
+    want_true: bool,
+) -> tuple:
+    """Compute one DP draw of a measure for both criteria sets.
 
-    Each measure adds Laplace(scale = sensitivity / epsilon) to the total over the criteria,
-    which is then divided by the number of criteria for display. Laplace(scale=b) has
-    std = sqrt(2) * b, so the displayed std = sqrt(2) * sensitivity / (epsilon * n_crit).
-    Returns None when no noise is applied (e.g. epsilon missing).
+    Returns (values, true_values) where each is [set1, set2] (true_values is None unless
+    want_true). Values are per-criterion averaged and truncated to be non-negative. Used by the
+    iteration loop, which repeats this and averages the results (with a std across runs).
     """
-    if sensitivity is None or epsilon is None or float(epsilon) <= 0 or n_crit <= 0:
-        return None
-    return float((2.0 ** 0.5) * float(sensitivity) / (float(epsilon) * n_crit))
+    if key == "mutual_information_baseline":
+        algo = MutualInformation(data=df)
+        v1 = _avg_measure_value(algo.calculate(crit1, epsilon=float(m.epsilon), encode_and_clean=False), len(crit1))
+        v2 = _avg_measure_value(algo.calculate(crit2, epsilon=float(m.epsilon), encode_and_clean=False), len(crit2))
+    elif key == "mi_proxy_tvd":
+        algo = ProxyMutualInformationTVD(data=df)
+        v1 = _avg_measure_value(algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False), len(crit1))
+        v2 = _avg_measure_value(algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False), len(crit2))
+    elif key == "tuple_contribution":
+        algo = TupleContribution(data=df)
+        k = int(m.tuple_k or 200)
+        v1 = _avg_measure_value(algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False), len(crit1))
+        v2 = _avg_measure_value(algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False), len(crit2))
+    else:  # repair_maxsat
+        algo = ProxyRepairMaxSat(data=df)
+        v1 = _avg_measure_value(algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False), len(crit1))
+        v2 = _avg_measure_value(algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False), len(crit2))
+
+    values = [_truncate_negative(float(v1)), _truncate_negative(float(v2))]
+
+    true_values = None
+    if want_true:
+        if key == "mutual_information_baseline":
+            t1 = _avg_measure_value(algo.calculate(crit1, epsilon=None, encode_and_clean=False), len(crit1))
+            t2 = _avg_measure_value(algo.calculate(crit2, epsilon=None, encode_and_clean=False), len(crit2))
+        elif key == "tuple_contribution":
+            k = int(m.tuple_k or 200)
+            t1 = _avg_measure_value(algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False), len(crit1))
+            t2 = _avg_measure_value(algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False), len(crit2))
+        else:  # mi_proxy_tvd, repair_maxsat
+            t1 = _avg_measure_value(algo.calculate(crit1, epsilon=None, encode_and_clean=False), len(crit1))
+            t2 = _avg_measure_value(algo.calculate(crit2, epsilon=None, encode_and_clean=False), len(crit2))
+        true_values = [_truncate_negative(float(t1)), _truncate_negative(float(t2))]
+
+    return values, true_values
 
 
 def _truncate_negative(value: float) -> float:
@@ -363,220 +401,147 @@ def run(req: RunRequest, request: Request):
                 f"Columns: {len(df.columns)}",
             ]
 
-            # Build a mapping of measure key to measure config, preserving request order
-            measure_map = {i: m for i, m in enumerate(req.measures)}
-            
-            # Track all measures in order they were requested (for maintaining UI order)
+            # Build measure entries in request order. Each measure is repeated `iterations`
+            # times; noisy values are averaged and streamed after each iteration (like repair),
+            # and the standard deviation across runs is reported once the measure finishes.
             all_results = []
-            
-            # Process each measure in the order it was requested
-            for measure_index, m in enumerate(req.measures):
-                key = m.key
-                title = {
-                    "mutual_information_baseline": "Mutual Information (baseline)",
-                    "mi_proxy_tvd": "TVD-based Unfairness",
-                    "repair_maxsat": "Repair-based Unfairness",
-                    "tuple_contribution": "Contribution-based Unfairness",
-                }.get(key, key)
-
-                if key == "repair_maxsat":
-                    # Repair adds Laplace noise with sensitivity = 2 * len(criteria) (drawn once),
-                    # so the displayed std = sqrt(2) * 2 / epsilon for each set.
-                    repair_std = [
-                        _laplace_std(2 * len(crit1), m.epsilon, len(crit1)),
-                        _laplace_std(2 * len(crit2), m.epsilon, len(crit2)),
-                    ]
-                    # For repair, insert an entry now with 0 values, then stream updates below
-                    repair_entry = {
-                        "measureKey": key,
-                        "title": title,
-                        "main": {
-                            "categories": ["Criteria set 1", "Criteria set 2"],
-                            "values": [0.0, 0.0],
-                            "trueValues": None,
-                            "stdValues": repair_std,
-                        },
-                    }
-                    all_results.append(repair_entry)
-                    
-                    # Yield the entry with initial 0 values
-                    yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
-                    continue  # Will be handled in repair streaming section below
-
-                # Handle non-repair measures (calculate and yield immediately)
-                if key == "mutual_information_baseline":
-                    algo = MutualInformation(data=df)
-                    mi1_total = algo.calculate(crit1, epsilon=float(m.epsilon), encode_and_clean=False)
-                    sens1 = getattr(algo, "last_sensitivity", None)
-                    mi2_total = algo.calculate(crit2, epsilon=float(m.epsilon), encode_and_clean=False)
-                    sens2 = getattr(algo, "last_sensitivity", None)
-                    v1 = _avg_measure_value(mi1_total, len(crit1))
-                    v2 = _avg_measure_value(mi2_total, len(crit2))
-                    if req.compare_to_truth:
-                        t1_total = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
-                        t2_total = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
-                        t1 = _avg_measure_value(t1_total, len(crit1))
-                        t2 = _avg_measure_value(t2_total, len(crit2))
-                        true_values = [_truncate_negative(float(t1)), _truncate_negative(float(t2))]
-                    else:
-                        true_values = None
-                    values = [_truncate_negative(float(v1)), _truncate_negative(float(v2))]
-                    std_values = [_laplace_std(sens1, m.epsilon, len(crit1)), _laplace_std(sens2, m.epsilon, len(crit2))]
-
-                elif key == "mi_proxy_tvd":
-                    algo = ProxyMutualInformationTVD(data=df)
-                    v1 = algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False)
-                    sens1 = getattr(algo, "last_sensitivity", None)
-                    v2 = algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False)
-                    sens2 = getattr(algo, "last_sensitivity", None)
-                    values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
-                    if req.compare_to_truth:
-                        t1 = algo.calculate(crit1, epsilon=None, encode_and_clean=False)
-                        t2 = algo.calculate(crit2, epsilon=None, encode_and_clean=False)
-                        true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
-                    else:
-                        true_values = None
-                    std_values = [_laplace_std(sens1, m.epsilon, len(crit1)), _laplace_std(sens2, m.epsilon, len(crit2))]
-
-                else:  # tuple_contribution
-                    algo = TupleContribution(data=df)
-                    k = int(m.tuple_k or 200)
-                    v1 = algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False)
-                    sens1 = getattr(algo, "last_sensitivity", None)
-                    v2 = algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False)
-                    sens2 = getattr(algo, "last_sensitivity", None)
-                    values = [_truncate_negative(_avg_measure_value(v1, len(crit1))), _truncate_negative(_avg_measure_value(v2, len(crit2)))]
-                    if req.compare_to_truth:
-                        t1 = algo.calculate(crit1, k=k, epsilon=None, encode_and_clean=False)
-                        t2 = algo.calculate(crit2, k=k, epsilon=None, encode_and_clean=False)
-                        true_values = [_truncate_negative(_avg_measure_value(t1, len(crit1))), _truncate_negative(_avg_measure_value(t2, len(crit2)))]
-                    else:
-                        true_values = None
-                    std_values = [_laplace_std(sens1, m.epsilon, len(crit1)), _laplace_std(sens2, m.epsilon, len(crit2))]
-
-                # Add the completed measure to results and yield immediately
+            m_acc = []  # per-measure accumulators: running sum/sumsq for [set1, set2] + true values
+            _titles = {
+                "mutual_information_baseline": "Mutual Information (baseline)",
+                "mi_proxy_tvd": "TVD-based Unfairness",
+                "repair_maxsat": "Repair-based Unfairness",
+                "tuple_contribution": "Contribution-based Unfairness",
+            }
+            for m in req.measures:
                 all_results.append({
-                    "measureKey": key,
-                    "title": title,
+                    "measureKey": m.key,
+                    "title": _titles.get(m.key, m.key),
                     "main": {
                         "categories": ["Criteria set 1", "Criteria set 2"],
-                        "values": values,
-                        "trueValues": true_values,
-                        "stdValues": std_values,
+                        "values": [0.0, 0.0],
+                        "trueValues": None,
+                        "stdValues": None,
                     },
                 })
+                m_acc.append({"sum": [0.0, 0.0], "sumsq": [0.0, 0.0], "n": 0, "true": None})
+
+            if req.measures:
+                # Initial yield so the UI shows placeholder entries immediately.
                 yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
 
-            # Now handle all repair measures (if any) with streaming updates
-            for m in req.measures:
-                if m.key != "repair_maxsat":
-                    continue
-                
-                # Find the repair entry we created earlier and update it
-                repair_entry = None
-                for i, result in enumerate(all_results):
-                    if result["measureKey"] == "repair_maxsat":
-                        repair_entry = result
-                        break
-                
-                if repair_entry is None:
-                    continue
-                
-                algo = ProxyRepairMaxSat(data=df)
-                v1_running: float = 0.0
-                v2_running: float = 0.0
-                t1_running: float = 0.0
-                t2_running: float = 0.0
-                t1_started: bool = False
-                t2_started: bool = False
+                m_iters = [max(1, int(m.iterations or 5)) for m in req.measures]
 
-                # Helper to update the entry and yield.
-                def _set_repair_values(v1_total: float, v2_total: float, t1_total: float = 0.0, t2_total: float = 0.0):
-                    vals = [
-                        _truncate_negative(_avg_measure_value(v1_total, len(crit1))),
-                        _truncate_negative(_avg_measure_value(v2_total, len(crit2))),
-                    ]
-                    repair_entry["main"]["values"] = vals
-                    if req.compare_to_truth and t1_started and t2_started:
-                        repair_entry["main"]["trueValues"] = [
-                            _truncate_negative(_avg_measure_value(t1_total, len(crit1))),
-                            _truncate_negative(_avg_measure_value(t2_total, len(crit2))),
-                        ]
+                def _std_vals(a, n):
+                    out = []
+                    for kk in (0, 1):
+                        var_kk = max(0.0, (a["sumsq"][kk] - a["sum"][kk] * a["sum"][kk] / n) / (n - 1))
+                        out.append(float(var_kk ** 0.5))
+                    return out
 
-                # Stream chunks for criteria set 1 and 2 in an interleaved manner.
-                # This makes both sides update "in parallel" (one update here, one update there).
-                gen1 = iter(
-                    algo.calculate_stream(
-                        crit1,
-                        epsilon=m.epsilon,
-                        encode_and_clean=False,
-                        chunk_size=100,
-                        should_stop=lambda: False,
-                    )
-                )
-                gen2 = iter(
-                    algo.calculate_stream(
-                        crit2,
-                        epsilon=m.epsilon,
-                        encode_and_clean=False,
-                        chunk_size=100,
-                        should_stop=lambda: False,
-                    )
-                )
+                nonrepair_idx = [i for i, m in enumerate(req.measures) if m.key != "repair_maxsat"]
+                repair_idx = [i for i, m in enumerate(req.measures) if m.key == "repair_maxsat"]
 
-                # In admin mode, also stream the "true" (non-private) repair totals.
-                tgen1 = None
-                tgen2 = None
-                if req.compare_to_truth:
-                    tgen1 = iter(
-                        algo.calculate_stream(
-                            crit1,
-                            epsilon=None,
-                            encode_and_clean=False,
-                            chunk_size=100,
-                            should_stop=lambda: False,
-                        )
-                    )
-                    tgen2 = iter(
-                        algo.calculate_stream(
-                            crit2,
-                            epsilon=None,
-                            encode_and_clean=False,
-                            chunk_size=100,
-                            should_stop=lambda: False,
-                        )
-                    )
-
-                done1 = False
-                done2 = False
-                while not (done1 and done2):
-                    # Step criteria set 1
-                    if not done1:
-                        try:
-                            v1_running = float(next(gen1))
-                            if tgen1 is not None:
-                                t1_running = float(next(tgen1))
-                                t1_started = True
+                # Non-repair measures: repeat each `iterations` times, streaming the running mean.
+                if nonrepair_idx:
+                    for it in range(max(m_iters[i] for i in nonrepair_idx)):
+                        for idx in nonrepair_idx:
+                            if it >= m_iters[idx]:
+                                continue
+                            m = req.measures[idx]
+                            want_true = req.compare_to_truth and (m_acc[idx]["true"] is None)
+                            values, true_values = _compute_measure_once(m.key, m, df, crit1, crit2, want_true)
+                            a = m_acc[idx]
+                            for kk in (0, 1):
+                                a["sum"][kk] += values[kk]
+                                a["sumsq"][kk] += values[kk] ** 2
+                            a["n"] += 1
+                            if want_true and true_values is not None:
+                                a["true"] = true_values
+                            n = a["n"]
+                            entry = all_results[idx]
+                            entry["main"]["values"] = [a["sum"][kk] / n for kk in (0, 1)]
+                            entry["main"]["trueValues"] = a["true"]
+                            if it == m_iters[idx] - 1 and n > 1:
+                                entry["main"]["stdValues"] = _std_vals(a, n)
                             if await request.is_disconnected():
                                 return
-                            _set_repair_values(v1_running, v2_running, t1_running, t2_running)
-                            yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
-                        except StopIteration:
-                            done1 = True
+                        yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
 
-                    # Step criteria set 2
-                    if not done2:
-                        try:
-                            v2_running = float(next(gen2))
-                            if tgen2 is not None:
-                                t2_running = float(next(tgen2))
-                                t2_started = True
-                            if await request.is_disconnected():
-                                return
-                            _set_repair_values(v1_running, v2_running, t1_running, t2_running)
-                            yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
-                        except StopIteration:
-                            done2 = True
+                # Repair measures: repeat each `iterations` times, but keep per-chunk streaming
+                # within each iteration so the histogram updates as chunks complete.
+                for idx in repair_idx:
+                    m = req.measures[idx]
+                    entry = all_results[idx]
+                    a = m_acc[idx]
+                    algo = ProxyRepairMaxSat(data=df)
+
+                    # Provisional display: mean over completed iterations plus the in-progress
+                    # partial totals of the current iteration (so the value animates per chunk).
+                    def _disp(v1_run, v2_run, a=a):
+                        pv1 = _truncate_negative(_avg_measure_value(v1_run, len(crit1)))
+                        pv2 = _truncate_negative(_avg_measure_value(v2_run, len(crit2)))
+                        nn = a["n"] + 1
+                        return [(a["sum"][0] + pv1) / nn, (a["sum"][1] + pv2) / nn]
+
+                    for it in range(m_iters[idx]):
+                        want_true = req.compare_to_truth and (a["true"] is None)
+                        gen1 = iter(algo.calculate_stream(crit1, epsilon=m.epsilon, encode_and_clean=False, chunk_size=100, should_stop=lambda: False))
+                        gen2 = iter(algo.calculate_stream(crit2, epsilon=m.epsilon, encode_and_clean=False, chunk_size=100, should_stop=lambda: False))
+                        tgen1 = tgen2 = None
+                        if want_true:
+                            tgen1 = iter(algo.calculate_stream(crit1, epsilon=None, encode_and_clean=False, chunk_size=100, should_stop=lambda: False))
+                            tgen2 = iter(algo.calculate_stream(crit2, epsilon=None, encode_and_clean=False, chunk_size=100, should_stop=lambda: False))
+                        v1_run = v2_run = 0.0
+                        t1_run = t2_run = 0.0
+                        t1_started = t2_started = False
+                        done1 = done2 = False
+                        while not (done1 and done2):
+                            if not done1:
+                                try:
+                                    v1_run = float(next(gen1))
+                                    if tgen1 is not None:
+                                        t1_run = float(next(tgen1))
+                                        t1_started = True
+                                    if await request.is_disconnected():
+                                        return
+                                    entry["main"]["values"] = _disp(v1_run, v2_run)
+                                    entry["main"]["trueValues"] = a["true"]
+                                    yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
+                                except StopIteration:
+                                    done1 = True
+                            if not done2:
+                                try:
+                                    v2_run = float(next(gen2))
+                                    if tgen2 is not None:
+                                        t2_run = float(next(tgen2))
+                                        t2_started = True
+                                    if await request.is_disconnected():
+                                        return
+                                    entry["main"]["values"] = _disp(v1_run, v2_run)
+                                    entry["main"]["trueValues"] = a["true"]
+                                    yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
+                                except StopIteration:
+                                    done2 = True
+
+                        # Fold this iteration's finals into the running mean.
+                        fv1 = _truncate_negative(_avg_measure_value(v1_run, len(crit1)))
+                        fv2 = _truncate_negative(_avg_measure_value(v2_run, len(crit2)))
+                        a["sum"][0] += fv1
+                        a["sum"][1] += fv2
+                        a["sumsq"][0] += fv1 ** 2
+                        a["sumsq"][1] += fv2 ** 2
+                        a["n"] += 1
+                        if want_true and t1_started and t2_started:
+                            a["true"] = [
+                                _truncate_negative(_avg_measure_value(t1_run, len(crit1))),
+                                _truncate_negative(_avg_measure_value(t2_run, len(crit2))),
+                            ]
+                        n = a["n"]
+                        entry["main"]["values"] = [a["sum"][0] / n, a["sum"][1] / n]
+                        entry["main"]["trueValues"] = a["true"]
+                        if it == m_iters[idx] - 1 and n > 1:
+                            entry["main"]["stdValues"] = _std_vals(a, n)
+                        yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
 
             # Calculate models if requested (at the end). Each model's DP verification is
             # repeated `iterations` times; noisy values are averaged and streamed after each
@@ -640,8 +605,8 @@ def run(req: RunRequest, request: Request):
                         "models": build_models_out(final=(it == max_m_iter - 1)),
                         "notes": notes,
                     }) + "\n"
-            else:
-                # Final results without models.
+            elif not req.measures:
+                # Nothing was streamed above (no measures, no models): emit one final message.
                 yield json.dumps({"measures": all_results, "models": [], "notes": notes}) + "\n"
 
         except Exception as e:
@@ -727,69 +692,33 @@ def explain(req: ExplainRequest):
 
 @app.post("/api/query")
 def run_queries(req: AggQueryRequest):
-    """Run aggregate queries with differential privacy, streaming intermediate averages.
+    """Run aggregate queries with differential privacy (a single noisy draw per group).
 
-    Each query is repeated `iterations` times; noisy values are averaged and (on the final
-    message) their standard deviation across runs is reported. Streams newline-delimited JSON,
-    one object per iteration: {results: [{groupLabel, valueLabel, rows:[{group, value, trueValue, std}]}]}.
-    `value` is the running mean of the private (Laplace-noised) results; `trueValue` is the
-    non-private result (only in admin mode); `std` is set only on the final message.
+    Returns one result per query: {groupLabel, valueLabel, rows:[{group, value, trueValue}]}.
+    `value` is the private (Laplace-noised) result; `trueValue` is the non-private result and is
+    only populated when compare_to_truth (admin mode) is set.
     """
-    def generate():
-        try:
-            df = pd.read_csv(io.StringIO(req.csv_text))
-            global _LAST_DF
-            _LAST_DF = df.copy()
+    try:
+        df = pd.read_csv(io.StringIO(req.csv_text))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
 
-            prepared = [_prepare_aggregate_query(df, spec) for spec in req.queries]
-            iters = [max(1, int(spec.iterations or 5)) for spec in req.queries]
-            max_iter = max(iters) if iters else 1
+    global _LAST_DF
+    _LAST_DF = df.copy()
 
-            # Per query, per group: running sum and sum of squares of the noisy draws.
-            accs = [[{"sum": 0.0, "sumsq": 0.0, "n": 0} for _ in groups] for (_, _, groups) in prepared]
-
-            def build_results(final: bool) -> list:
-                out = []
-                for qi, (group_label, value_label, groups) in enumerate(prepared):
-                    rows = []
-                    for gi, g in enumerate(groups):
-                        a = accs[qi][gi]
-                        n = a["n"]
-                        mean = (a["sum"] / n) if n > 0 else g["trueValue"]
-                        std = None
-                        if final and n > 1:
-                            var = max(0.0, (a["sumsq"] - a["sum"] * a["sum"] / n) / (n - 1))
-                            std = float(var ** 0.5)
-                        rows.append({
-                            "group": g["group"],
-                            "value": float(mean),
-                            "trueValue": g["trueValue"] if req.compare_to_truth else None,
-                            "std": std,
-                        })
-                    out.append({"groupLabel": group_label, "valueLabel": value_label, "rows": rows})
-                return out
-
-            for it in range(max_iter):
-                for qi, (_, _, groups) in enumerate(prepared):
-                    if it >= iters[qi]:
-                        continue
-                    for gi, g in enumerate(groups):
-                        noise = float(np.random.laplace(loc=0.0, scale=g["scale"])) if g["scale"] > 0 else 0.0
-                        val = g["trueValue"] + noise
-                        a = accs[qi][gi]
-                        a["sum"] += val
-                        a["sumsq"] += val * val
-                        a["n"] += 1
-                yield json.dumps({"results": build_results(final=(it == max_iter - 1))}) + "\n"
-
-            if max_iter == 0:
-                yield json.dumps({"results": build_results(final=True)}) + "\n"
-        except HTTPException as he:
-            yield json.dumps({"error": str(he.detail), "results": []}) + "\n"
-        except Exception as e:
-            yield json.dumps({"error": str(e), "results": []}) + "\n"
-
-    return StreamingResponse(generate(), media_type="application/x-ndjson")
+    results = []
+    for spec in req.queries:
+        group_label, value_label, groups = _prepare_aggregate_query(df, spec)
+        rows = []
+        for g in groups:
+            noise = float(np.random.laplace(loc=0.0, scale=g["scale"])) if g["scale"] > 0 else 0.0
+            rows.append({
+                "group": g["group"],
+                "value": float(g["trueValue"] + noise),
+                "trueValue": g["trueValue"] if req.compare_to_truth else None,
+            })
+        results.append({"groupLabel": group_label, "valueLabel": value_label, "rows": rows})
+    return {"results": results}
 
 
 @app.post("/run")
