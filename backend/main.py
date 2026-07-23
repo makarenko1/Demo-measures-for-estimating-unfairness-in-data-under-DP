@@ -87,6 +87,9 @@ class RunRequest(BaseModel):
     models: list[ModelKey] = []
     # Optional per-model epsilon settings. When omitted, models default to using epsilon=10.
     model_eps: Optional[dict[str, float]] = None
+    # Optional per-model iteration counts. Each model's DP verification is repeated this many
+    # times and averaged; the standard deviation across runs is reported. Defaults to 5.
+    model_iterations: Optional[dict[str, int]] = None
     compare_to_truth: bool = False
 
 
@@ -119,7 +122,9 @@ class AggQuerySpec(BaseModel):
     """One aggregate query: the (first) criterion of a set, its aggregate function, and ε."""
     criterion: CriteriaTriple
     agg: Literal["average", "median"] = "average"
-    epsilon: float = Field(..., gt=0.0)  # privacy budget (must be positive)
+    epsilon: float = Field(..., gt=0.0)  # privacy budget (must be positive), applied per iteration
+    # Number of DP repetitions to average over; std across runs is reported. Defaults to 5.
+    iterations: int = Field(5, ge=1)
 
 
 class AggQueryRequest(BaseModel):
@@ -250,45 +255,46 @@ def _laplace_noisy_nonnegative(value: float, epsilon: float) -> float:
     return _truncate_negative(noisy)
 
 
-def _run_aggregate_query(df: pd.DataFrame, spec: "AggQuerySpec", compare_to_truth: bool) -> dict:
-    """Execute one aggregate query for a fairness criterion "a independent of b, given c".
+def _prepare_aggregate_query(df: pd.DataFrame, spec: "AggQuerySpec") -> tuple:
+    """Prepare one aggregate query for a fairness criterion "a independent of b, given c".
 
-      - a: the score column being aggregated (e.g. decile_score)
-      - b: the protected attribute grouped inside the subquery (e.g. race)
+      - a (first attribute):  the protected attribute grouped inside the subquery (e.g. race)
+      - b (second attribute): the score column being aggregated (e.g. decile_score)
       - c: the admissible/given attribute the outer query groups by (e.g. age_cat); optional
 
-    Differential privacy is applied by adding Laplace(scale = sensitivity / ε) noise to each
-    output group. Sensitivity is derived per query from the observed range of a (range = max - min):
-      - average: sensitivity = range / group_size  (e.g. Adult income>50K ∈ {0,1} -> 1/n;
-                 Compas decile_score ∈ [1,10] -> 9/n)
-      - median:  sensitivity = range + 1           (e.g. Compas decile_score -> 10)
-    where group_size is the number of contributing rows for that output group.
-    Non-private (true) values are included only when compare_to_truth is set (admin mode).
+    Computes the exact (non-private) per-group value and the per-group Laplace scale used to
+    draw DP noise. Noise scale = sensitivity / ε, with sensitivity from the observed range of the
+    aggregated column (range = max - min):
+      - average: sensitivity = range / group_size
+      - median:  sensitivity = range + 1
+
+    Returns (group_label, value_label, groups) where each group is
+    {"group": str, "trueValue": float, "scale": float}.
     """
-    a = (spec.criterion.a or "").strip()
-    b = (spec.criterion.b or "").strip()
-    c = (spec.criterion.c or "").strip()
+    group_col = (spec.criterion.a or "").strip()   # first attribute  -> inner grouping (protected)
+    agg_col = (spec.criterion.b or "").strip()      # second attribute -> aggregated score
+    c = (spec.criterion.c or "").strip()            # admissible/given -> outer grouping
     agg = spec.agg
     eps = float(spec.epsilon)
 
-    if not a or not b:
-        raise HTTPException(status_code=400, detail="Each query needs at least columns a and b.")
-    for col in [a, b] + ([c] if c else []):
+    if not group_col or not agg_col:
+        raise HTTPException(status_code=400, detail="Each query needs at least two criterion attributes.")
+    for col in [group_col, agg_col] + ([c] if c else []):
         if col not in df.columns:
             raise HTTPException(status_code=400, detail=f"Column '{col}' not found in dataset.")
 
-    value_label = f"{'avg' if agg == 'average' else 'med'}_{a}"
+    value_label = f"{'avg' if agg == 'average' else 'med'}_{agg_col}"
     group_label = c or ""
 
     # Keep only rows where the aggregated column is numeric.
-    a_num = pd.to_numeric(df[a], errors="coerce")
+    a_num = pd.to_numeric(df[agg_col], errors="coerce")
     mask = a_num.notna()
-    cols = [b] + ([c] if c else [])
+    cols = [group_col] + ([c] if c else [])
     sub = df.loc[mask, cols].copy()
     sub["_a"] = a_num[mask].astype(float)
 
     if sub.empty:
-        return {"groupLabel": group_label, "valueLabel": value_label, "rows": []}
+        return group_label, value_label, []
 
     rng = float(sub["_a"].max() - sub["_a"].min())
     if rng < 0:
@@ -297,40 +303,30 @@ def _run_aggregate_query(df: pd.DataFrame, spec: "AggQuerySpec", compare_to_trut
     def _agg(series: pd.Series) -> float:
         return float(series.mean() if agg == "average" else series.median())
 
-    def _sensitivity(group_size: int) -> float:
-        if agg == "average":
-            return (rng / group_size) if group_size > 0 else 0.0
-        return rng + 1.0  # median
+    def _scale(group_size: int) -> float:
+        sens = (rng / group_size) if (agg == "average" and group_size > 0) else (rng + 1.0)
+        return sens / eps
 
-    def _noisy(true_value: float, group_size: int) -> float:
-        scale = _sensitivity(group_size) / eps
-        noise = float(np.random.laplace(loc=0.0, scale=scale)) if scale > 0 else 0.0
-        return true_value + noise
-
-    rows: list[dict] = []
+    groups: list[dict] = []
     if c:
-        # Inner: aggregate a over each (b, c) group. Outer: aggregate those per c.
-        inner = sub.groupby([b, c])["_a"].apply(_agg).reset_index()
+        # Inner: aggregate the score over each (first-attr, c) group. Outer: aggregate those per c.
+        inner = sub.groupby([group_col, c])["_a"].apply(_agg).reset_index()
         for cval, grp in inner.groupby(c):
-            true_value = _agg(grp["_a"])
-            group_size = int((sub[c] == cval).sum())
-            rows.append({
+            groups.append({
                 "group": str(cval),
-                "value": _noisy(true_value, group_size),
-                "trueValue": true_value if compare_to_truth else None,
+                "trueValue": _agg(grp["_a"]),
+                "scale": _scale(int((sub[c] == cval).sum())),
             })
-        rows.sort(key=lambda r: r["group"])
+        groups.sort(key=lambda g: g["group"])
     else:
-        inner = sub.groupby([b])["_a"].apply(_agg)
-        true_value = _agg(inner)
-        group_size = int(len(sub))
-        rows.append({
+        inner = sub.groupby([group_col])["_a"].apply(_agg)
+        groups.append({
             "group": "(all)",
-            "value": _noisy(true_value, group_size),
-            "trueValue": true_value if compare_to_truth else None,
+            "trueValue": _agg(inner),
+            "scale": _scale(int(len(sub))),
         })
 
-    return {"groupLabel": group_label, "valueLabel": value_label, "rows": rows}
+    return group_label, value_label, groups
 
 
 @app.post("/api/run")
@@ -582,21 +578,71 @@ def run(req: RunRequest, request: Request):
                         except StopIteration:
                             done2 = True
 
-            # Calculate models if requested (at the end)
-            models_out = []
+            # Calculate models if requested (at the end). Each model's DP verification is
+            # repeated `iterations` times; noisy values are averaged and streamed after each
+            # iteration (like repair), and the std across runs is reported on the final message.
             if req.models:
-                models_out = verify_models_for_criteria_sets(
-                    df_full=df,
-                    criteria_set1=crit1,
-                    criteria_set2=crit2,
-                    models=list(req.models),
-                    model_eps=req.model_eps,
-                    compare_to_truth=req.compare_to_truth,
-                    dataset_filename=req.dataset_filename,
-                )
+                model_titles = {"random_forest": "Random Forest", "neural_network": "Neural Network"}
+                m_iters = {m: max(1, int((req.model_iterations or {}).get(m, 5) or 5)) for m in req.models}
+                max_m_iter = max(m_iters.values())
+                # Per model: running sum/sumsq of noisy values for [set1, set2], plus true values.
+                m_acc = {m: {"sum": [0.0, 0.0], "sumsq": [0.0, 0.0], "n": 0, "true": None} for m in req.models}
 
-            # Final results with models
-            yield json.dumps({"measures": all_results, "models": models_out, "notes": notes}) + "\n"
+                def build_models_out(final: bool) -> list:
+                    out = []
+                    for m in req.models:
+                        a = m_acc[m]
+                        n = a["n"]
+                        values = [(a["sum"][k] / n) if n > 0 else 0.0 for k in (0, 1)]
+                        std_values = None
+                        if final and n > 1:
+                            std_values = []
+                            for k in (0, 1):
+                                var_k = max(0.0, (a["sumsq"][k] - a["sum"][k] * a["sum"][k] / n) / (n - 1))
+                                std_values.append(float(var_k ** 0.5))
+                        out.append({
+                            "modelKey": m,
+                            "title": model_titles.get(m, m),
+                            "data": {
+                                "categories": ["Criteria set 1", "Criteria set 2"],
+                                "values": values,
+                                "trueValues": a["true"],
+                                "stdValues": std_values,
+                            },
+                        })
+                    return out
+
+                for it in range(max_m_iter):
+                    for m in req.models:
+                        if it >= m_iters[m]:
+                            continue
+                        # Compute the (deterministic) true values only once, on the first iteration.
+                        want_true = req.compare_to_truth and (m_acc[m]["true"] is None)
+                        block = verify_models_for_criteria_sets(
+                            df_full=df,
+                            criteria_set1=crit1,
+                            criteria_set2=crit2,
+                            models=[m],
+                            model_eps=req.model_eps,
+                            compare_to_truth=want_true,
+                            dataset_filename=req.dataset_filename,
+                        )[0]
+                        vals = block["data"]["values"]
+                        a = m_acc[m]
+                        for k in (0, 1):
+                            a["sum"][k] += float(vals[k])
+                            a["sumsq"][k] += float(vals[k]) ** 2
+                        a["n"] += 1
+                        if want_true:
+                            a["true"] = block["data"]["trueValues"]
+                    yield json.dumps({
+                        "measures": all_results,
+                        "models": build_models_out(final=(it == max_m_iter - 1)),
+                        "notes": notes,
+                    }) + "\n"
+            else:
+                # Final results without models.
+                yield json.dumps({"measures": all_results, "models": [], "notes": notes}) + "\n"
 
         except Exception as e:
             error_msg = f"{e}\n\n{traceback.format_exc()}"
@@ -681,22 +727,69 @@ def explain(req: ExplainRequest):
 
 @app.post("/api/query")
 def run_queries(req: AggQueryRequest):
-    """Run aggregate queries with differential privacy.
+    """Run aggregate queries with differential privacy, streaming intermediate averages.
 
-    Returns one result per query: {groupLabel, valueLabel, rows:[{group, value, trueValue}]}.
-    `value` is the private (Laplace-noised) result; `trueValue` is the non-private result and is
-    only populated when compare_to_truth (admin mode) is set.
+    Each query is repeated `iterations` times; noisy values are averaged and (on the final
+    message) their standard deviation across runs is reported. Streams newline-delimited JSON,
+    one object per iteration: {results: [{groupLabel, valueLabel, rows:[{group, value, trueValue, std}]}]}.
+    `value` is the running mean of the private (Laplace-noised) results; `trueValue` is the
+    non-private result (only in admin mode); `std` is set only on the final message.
     """
-    try:
-        df = pd.read_csv(io.StringIO(req.csv_text))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {e}")
+    def generate():
+        try:
+            df = pd.read_csv(io.StringIO(req.csv_text))
+            global _LAST_DF
+            _LAST_DF = df.copy()
 
-    global _LAST_DF
-    _LAST_DF = df.copy()
+            prepared = [_prepare_aggregate_query(df, spec) for spec in req.queries]
+            iters = [max(1, int(spec.iterations or 5)) for spec in req.queries]
+            max_iter = max(iters) if iters else 1
 
-    results = [_run_aggregate_query(df, spec, req.compare_to_truth) for spec in req.queries]
-    return {"results": results}
+            # Per query, per group: running sum and sum of squares of the noisy draws.
+            accs = [[{"sum": 0.0, "sumsq": 0.0, "n": 0} for _ in groups] for (_, _, groups) in prepared]
+
+            def build_results(final: bool) -> list:
+                out = []
+                for qi, (group_label, value_label, groups) in enumerate(prepared):
+                    rows = []
+                    for gi, g in enumerate(groups):
+                        a = accs[qi][gi]
+                        n = a["n"]
+                        mean = (a["sum"] / n) if n > 0 else g["trueValue"]
+                        std = None
+                        if final and n > 1:
+                            var = max(0.0, (a["sumsq"] - a["sum"] * a["sum"] / n) / (n - 1))
+                            std = float(var ** 0.5)
+                        rows.append({
+                            "group": g["group"],
+                            "value": float(mean),
+                            "trueValue": g["trueValue"] if req.compare_to_truth else None,
+                            "std": std,
+                        })
+                    out.append({"groupLabel": group_label, "valueLabel": value_label, "rows": rows})
+                return out
+
+            for it in range(max_iter):
+                for qi, (_, _, groups) in enumerate(prepared):
+                    if it >= iters[qi]:
+                        continue
+                    for gi, g in enumerate(groups):
+                        noise = float(np.random.laplace(loc=0.0, scale=g["scale"])) if g["scale"] > 0 else 0.0
+                        val = g["trueValue"] + noise
+                        a = accs[qi][gi]
+                        a["sum"] += val
+                        a["sumsq"] += val * val
+                        a["n"] += 1
+                yield json.dumps({"results": build_results(final=(it == max_iter - 1))}) + "\n"
+
+            if max_iter == 0:
+                yield json.dumps({"results": build_results(final=True)}) + "\n"
+        except HTTPException as he:
+            yield json.dumps({"error": str(he.detail), "results": []}) + "\n"
+        except Exception as e:
+            yield json.dumps({"error": str(e), "results": []}) + "\n"
+
+    return StreamingResponse(generate(), media_type="application/x-ndjson")
 
 
 @app.post("/run")

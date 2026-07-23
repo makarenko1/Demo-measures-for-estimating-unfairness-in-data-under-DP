@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Plus, Upload, HelpCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import Tooltip from './Tooltip';
 import InteractiveGraph, { BarGraphData } from './InteractiveGraph';
-import { apiQuery } from '../api';
+import { apiQueryStreaming } from '../api';
 
 export type UploadedDataset = {
   file: File;
@@ -26,6 +27,7 @@ export type ModelKey = 'random_forest' | 'neural_network';
 export type ModelConfigState = {
   enabled: Record<ModelKey, boolean>;
   epsilon: Record<ModelKey, string>; // validated 0..10
+  iterations: Record<ModelKey, string>; // DP repetitions to average over (default 5)
 };
 
 function parseCsvLine(line: string): string[] {
@@ -153,27 +155,61 @@ function MeasureRow({
 function EpsilonControl({
   value,
   onChange,
+  iterations,
+  onIterationsChange,
+  showIterations = false,
+  perIteration = false,
 }: {
   value: string;
   onChange: (v: string) => void;
+  iterations?: string;
+  onIterationsChange?: (v: string) => void;
+  showIterations?: boolean;
+  perIteration?: boolean;
 }) {
+  const epsTooltip =
+    'Privacy budget (ε) is a parameter in differential privacy that controls the trade-off between ' +
+    'privacy and accuracy. Smaller ε means stronger privacy protection, larger ε allows more accurate ' +
+    'computations.' +
+    (perIteration ? ' It is applied per iteration: the computation is repeated and the results averaged.' : '');
   return (
-    <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
-      <div className="flex items-center gap-2">
-        <span className="text-xl font-semibold text-white"><span className="text-white/65">Privacy budget ε</span></span>
-        <Tooltip label="Privacy budget (ε) is a parameter in differential privacy that controls the trade-off between privacy and accuracy. Smaller ε means stronger privacy protection, larger ε allows more accurate computations.">
-          <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
-        </Tooltip>
+    <div className="mt-3 pt-3 border-t border-white/10 space-y-3">
+      {showIterations && onIterationsChange && (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xl font-semibold text-white/65">Iterations</span>
+            <Tooltip label="Number of times the differentially-private computation is repeated. Results are averaged and their standard deviation across runs is reported.">
+              <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
+            </Tooltip>
+          </div>
+          <input
+            type="number"
+            min={1}
+            step={1}
+            placeholder="e.g., 5"
+            value={iterations ?? '5'}
+            onChange={(e) => onIterationsChange(e.target.value)}
+            className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
+          />
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <span className="text-xl font-semibold text-white"><span className="text-white/65">Privacy budget ε{perIteration ? ' (per iteration)' : ''}</span></span>
+          <Tooltip label={epsTooltip}>
+            <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
+          </Tooltip>
+        </div>
+        <input
+          type="number"
+          min={0}
+          step={0.1}
+          placeholder="e.g., 1.0"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
+        />
       </div>
-      <input
-        type="number"
-        min={0}
-        step={0.1}
-        placeholder="e.g., 1.0"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
-      />
     </div>
   );
 }
@@ -210,9 +246,9 @@ function measureOrderIndex(key: MeasureKey): number {
 
 /**
  * Builds an aggregate SQL query for a fairness criterion "a independent of b, given c".
- *  - a  → the score column being aggregated (e.g. decile_score)
- *  - b  → the protected attribute grouped inside the subquery (e.g. race)
- *  - c  → the admissible/given attribute the outer query groups by (e.g. age_cat)
+ *  - a (first attribute)  → the protected attribute grouped inside the subquery (e.g. race)
+ *  - b (second attribute) → the score column being aggregated (e.g. decile_score)
+ *  - c → the admissible/given attribute the outer query groups by (e.g. age_cat)
  * The aggregate function (AVG / MEDIAN) is chosen per query and adjusts dynamically.
  */
 function buildAggregateQuery(
@@ -220,35 +256,63 @@ function buildAggregateQuery(
   agg: 'average' | 'median',
   table: string
 ): string {
-  const a = (criterion?.a || '').trim();
-  const b = (criterion?.b || '').trim();
-  const c = (criterion?.c || '').trim();
-  if (!a || !b) {
+  const first = (criterion?.a || '').trim();   // inner grouping (protected)
+  const second = (criterion?.b || '').trim();  // aggregated score
+  const c = (criterion?.c || '').trim();       // admissible/given (outer grouping)
+  if (!first || !second) {
     return ''; // no criterion yet — QueryWindow renders a plain-text placeholder
   }
   const fn = agg === 'average' ? 'AVG' : 'MEDIAN';
-  const alias = `${agg === 'average' ? 'avg' : 'med'}_${a}`;
+  const alias = `${agg === 'average' ? 'avg' : 'med'}_${second}`;
   if (c) {
     return (
       `SELECT ${c}, ${fn}(${alias}) AS ${alias}\n` +
-      `FROM (SELECT ${b}, ${c}, ${fn}(${a}) AS ${alias}\n` +
-      `      FROM ${table} GROUP BY ${b}, ${c}) t\n` +
+      `FROM (SELECT ${first}, ${c}, ${fn}(${second}) AS ${alias}\n` +
+      `      FROM ${table} GROUP BY ${first}, ${c}) t\n` +
       `GROUP BY ${c};`
     );
   }
   return (
     `SELECT ${fn}(${alias}) AS ${alias}\n` +
-    `FROM (SELECT ${b}, ${fn}(${a}) AS ${alias}\n` +
-    `      FROM ${table} GROUP BY ${b}) t;`
+    `FROM (SELECT ${first}, ${fn}(${second}) AS ${alias}\n` +
+    `      FROM ${table} GROUP BY ${first}) t;`
+  );
+}
+
+/**
+ * Plain-language description of what an aggregate query does (shown on hover over the SQL).
+ * Mirrors buildAggregateQuery: aggregate the second attribute, grouped by the first, given c.
+ */
+function buildQueryDescription(
+  criterion: CriteriaTriple | undefined,
+  agg: 'average' | 'median'
+): string {
+  const first = (criterion?.a || '').trim();
+  const second = (criterion?.b || '').trim();
+  const c = (criterion?.c || '').trim();
+  if (!first || !second) return '';
+  const word = agg === 'average' ? 'average' : 'median';
+  if (c) {
+    return (
+      `For each combination of "${first}" and "${c}", the query computes the ${word} of "${second}". ` +
+      `It then takes the ${word} of those values across "${first}" within each "${c}" group, giving one ` +
+      `${word} "${second}" per "${c}" group — i.e. how "${second}" varies with "${first}", conditioned on ` +
+      `the admissible attribute "${c}".`
+    );
+  }
+  return (
+    `For each value of "${first}", the query computes the ${word} of "${second}", then takes the ${word} of ` +
+    `those across "${first}" — a single ${word} "${second}" summarising how it varies with "${first}".`
   );
 }
 
 // Result of one aggregate query (computed by the Python backend, /api/query).
-// value = private (Laplace-noised) result; trueValue = non-private result, present only in admin mode.
+// value = running mean of the private (Laplace-noised) results across iterations;
+// trueValue = non-private result (admin mode only); std = std across iterations (final message only).
 type AggQueryResult = {
   groupLabel: string; // the "given" column name, or '' when there is none
   valueLabel: string; // aggregated column alias
-  rows: Array<{ group: string; value: number; trueValue: number | null }>;
+  rows: Array<{ group: string; value: number; trueValue: number | null; std?: number | null }>;
 };
 
 export default function LeftPanel({
@@ -376,6 +440,8 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [aggFn2, setAggFn2] = useState<'average' | 'median'>('average');
   const [queryEps1, setQueryEps1] = useState('10');
   const [queryEps2, setQueryEps2] = useState('10');
+  const [queryIter1, setQueryIter1] = useState('5');
+  const [queryIter2, setQueryIter2] = useState('5');
   const [runningQueries, setRunningQueries] = useState(false);
   const [queryResults, setQueryResults] = useState<{ q1: AggQueryResult | null; q2: AggQueryResult | null } | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
@@ -406,6 +472,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
     [criteria2]
   );
 
+  // Plain-language descriptions shown when hovering over each query's SQL.
+  const queryDesc1 = useMemo(() => buildQueryDescription(criteria1[0], aggFn1), [criteria1, aggFn1]);
+  const queryDesc2 = useMemo(() => buildQueryDescription(criteria2[0], aggFn2), [criteria2, aggFn2]);
+
   // Both queries need a dataset and a valid first criterion in each set.
   const canRunQueries =
     !!dataset && !!criteria1[0]?.a && !!criteria1[0]?.b && !!criteria2[0]?.a && !!criteria2[0]?.b;
@@ -415,7 +485,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     setQueryResults(null);
     setQueryError(null);
-  }, [aggFn1, aggFn2, queryEps1, queryEps2, criteria1, criteria2, dataset]);
+  }, [aggFn1, aggFn2, queryEps1, queryEps2, queryIter1, queryIter2, criteria1, criteria2, dataset]);
 
   const handleRunQueries = async () => {
     if (!dataset || runningQueries) return;
@@ -426,6 +496,8 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       const eps2 = Number(queryEps2);
       if (!Number.isFinite(eps1) || eps1 <= 0) throw new Error('Query 1: ε must be a positive number.');
       if (!Number.isFinite(eps2) || eps2 <= 0) throw new Error('Query 2: ε must be a positive number.');
+      const it1 = Math.max(1, Math.floor(Number(queryIter1) || 5));
+      const it2 = Math.max(1, Math.floor(Number(queryIter2) || 5));
 
       const csv_text = await dataset.file.text();
       const payload = {
@@ -433,13 +505,16 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         dataset_filename: dataset.file.name,
         compare_to_truth: compareToTruth,
         queries: [
-          { criterion: criteria1[0], agg: aggFn1, epsilon: eps1 },
-          { criterion: criteria2[0], agg: aggFn2, epsilon: eps2 },
+          { criterion: criteria1[0], agg: aggFn1, epsilon: eps1, iterations: it1 },
+          { criterion: criteria2[0], agg: aggFn2, epsilon: eps2, iterations: it2 },
         ],
       };
-      const res = (await apiQuery(payload)) as { results?: AggQueryResult[] };
-      const [q1 = null, q2 = null] = res.results ?? [];
-      setQueryResults({ q1, q2 });
+      // Stream intermediate averages (like repair); std arrives on the final message.
+      await apiQueryStreaming(payload, (partial: any) => {
+        const results = (partial?.results ?? []) as AggQueryResult[];
+        const [q1 = null, q2 = null] = results;
+        setQueryResults({ q1, q2 });
+      });
     } catch (e: any) {
       setQueryError(e?.message ?? 'Failed to run queries.');
       setQueryResults(null);
@@ -538,6 +613,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   setModels({
                     enabled: { random_forest: true, neural_network: true },
                     epsilon: { random_forest: "10", neural_network: "10" },
+                    iterations: { random_forest: "5", neural_network: "5" },
                   });
                   onClearResults();
                   setOpenC1(false);
@@ -1123,6 +1199,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               <EpsilonControl
                 value={models.epsilon.random_forest}
                 onChange={(v) => setModels({ ...models, epsilon: { ...models.epsilon, random_forest: v } })}
+                iterations={models.iterations.random_forest}
+                onIterationsChange={(v) => setModels({ ...models, iterations: { ...models.iterations, random_forest: v } })}
+                showIterations={compareToTruth}
+                perIteration
               />
             )}
           </div>
@@ -1145,6 +1225,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               <EpsilonControl
                 value={models.epsilon.neural_network}
                 onChange={(v) => setModels({ ...models, epsilon: { ...models.epsilon, neural_network: v } })}
+                iterations={models.iterations.neural_network}
+                onIterationsChange={(v) => setModels({ ...models, iterations: { ...models.iterations, neural_network: v } })}
+                showIterations={compareToTruth}
+                perIteration
               />
             )}
           </div>
@@ -1181,7 +1265,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               onAggChange={setAggFn1}
               epsilon={queryEps1}
               onEpsilonChange={setQueryEps1}
+              iterations={queryIter1}
+              onIterationsChange={setQueryIter1}
               attrs={queryAttrs1}
+              description={queryDesc1}
               result={queryResults?.q1 ?? null}
               compareToTruth={compareToTruth}
             />
@@ -1192,7 +1279,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               onAggChange={setAggFn2}
               epsilon={queryEps2}
               onEpsilonChange={setQueryEps2}
+              iterations={queryIter2}
+              onIterationsChange={setQueryIter2}
               attrs={queryAttrs2}
+              description={queryDesc2}
               result={queryResults?.q2 ?? null}
               compareToTruth={compareToTruth}
             />
@@ -1315,7 +1405,10 @@ function QueryWindow({
   onAggChange,
   epsilon,
   onEpsilonChange,
+  iterations,
+  onIterationsChange,
   attrs,
+  description,
   result,
   compareToTruth,
 }: {
@@ -1325,12 +1418,36 @@ function QueryWindow({
   onAggChange: (v: 'average' | 'median') => void;
   epsilon: string;
   onEpsilonChange: (v: string) => void;
+  iterations: string;
+  onIterationsChange: (v: string) => void;
   attrs: string[];
+  description: string;
   result?: AggQueryResult | null;
   compareToTruth: boolean;
 }) {
   const fmt = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? n.toFixed(3) : '—');
   const colSpan = 1 + (result?.groupLabel ? 1 : 0) + (compareToTruth ? 1 : 0);
+
+  // Floating description window shown while hovering over the SQL.
+  const [descHover, setDescHover] = useState(false);
+  const [cursor, setCursor] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const showDesc = descHover && !!query && !!description && typeof document !== 'undefined';
+  const descNode = showDesc
+    ? createPortal(
+        <div
+          className="fixed z-[9999] pointer-events-none left-0 top-0"
+          style={{ transform: `translate(${cursor.x + 14}px, ${cursor.y + 14}px)` }}
+          aria-hidden="true"
+        >
+          <div className="w-[min(30rem,calc(100vw-2rem))] rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-lg text-white/90 shadow-glowSm">
+            <div className="block font-semibold text-white/95 mb-1">What this query does</div>
+            <div className="block text-white/80 leading-relaxed whitespace-pre-wrap">{description}</div>
+          </div>
+        </div>,
+        document.body,
+      )
+    : null;
+
   return (
     <div className="rounded-2xl border border-white/10 bg-slate-900/40 overflow-hidden">
       <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-white/10 bg-white/5">
@@ -1351,15 +1468,28 @@ function QueryWindow({
           ))}
         </div>
       </div>
+      {descNode}
       {query ? (
-        <pre className="p-4 overflow-x-auto text-xl leading-relaxed font-mono text-white/90 whitespace-pre">
+        <pre
+          className="p-4 overflow-x-auto text-xl leading-relaxed font-mono text-white/90 whitespace-pre cursor-help"
+          onMouseEnter={() => setDescHover(true)}
+          onMouseLeave={() => setDescHover(false)}
+          onMouseMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
+        >
           <SqlHighlight code={query} attrs={attrs} />
         </pre>
       ) : (
         <p className="p-4 text-xl text-white/65">Add a criterion to this set to generate a query.</p>
       )}
       <div className="px-4 pb-3">
-        <EpsilonControl value={epsilon} onChange={onEpsilonChange} />
+        <EpsilonControl
+          value={epsilon}
+          onChange={onEpsilonChange}
+          iterations={iterations}
+          onIterationsChange={onIterationsChange}
+          showIterations={compareToTruth}
+          perIteration
+        />
       </div>
       {result && (
         <div className="border-t border-white/10 p-4 overflow-x-auto">
@@ -1375,7 +1505,12 @@ function QueryWindow({
               {result.rows.map((r, i) => (
                 <tr key={i} className="border-t border-white/5">
                   {result.groupLabel && <td className="pr-8 py-1">{r.group}</td>}
-                  <td className="pr-8 py-1 font-mono">{fmt(r.value)}</td>
+                  <td className="pr-8 py-1 font-mono">
+                    {fmt(r.value)}
+                    {typeof r.std === 'number' && Number.isFinite(r.std) && (
+                      <span className="text-white/55"> ± {fmt(r.std)}</span>
+                    )}
+                  </td>
                   {compareToTruth && <td className="py-1 font-mono text-white/70">{fmt(r.trueValue)}</td>}
                 </tr>
               ))}

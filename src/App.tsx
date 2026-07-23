@@ -29,7 +29,7 @@ import LeftPanel, {
 import { BarGraphData } from "./components/InteractiveGraph";
 import ErrorModal from "./components/ErrorModal";
 import { Results } from "./types";
-import { apiRun, apiRunStreaming, apiExplain } from "./api";
+import { apiRunStreaming, apiExplain } from "./api";
 
 /**
  * Maps measure keys to user-friendly display titles
@@ -107,6 +107,8 @@ export default function App() {
     enabled: { random_forest: true, neural_network: true },
     // Default privacy budget (epsilon)
     epsilon: { random_forest: "10", neural_network: "10" },
+    // Default number of DP repetitions to average over (std reported at the end)
+    iterations: { random_forest: "5", neural_network: "5" },
   });
 
   // Measure configuration: which measures to calculate and their parameters
@@ -261,13 +263,14 @@ export default function App() {
       throw new Error("Please add at least one criterion to each set.");
     if (enabledModels.length === 0) throw new Error("Please enable at least one model.");
 
-    // Validate epsilon for each enabled model
+    // Validate epsilon and iterations for each enabled model
     const modelEps: Record<string, number> = {};
+    const modelIterations: Record<string, number> = {};
     for (const modelKey of enabledModels) {
-      modelEps[modelKey] = validateEpsilon(
-        modelKey === "random_forest" ? "Random Forest" : "Neural Network",
-        models.epsilon[modelKey]
-      );
+      const label = modelKey === "random_forest" ? "Random Forest" : "Neural Network";
+      modelEps[modelKey] = validateEpsilon(label, models.epsilon[modelKey]);
+      const iters = Math.floor(Number(models.iterations?.[modelKey] ?? "5"));
+      modelIterations[modelKey] = Number.isFinite(iters) && iters >= 1 ? iters : 5;
     }
 
     setIsRunning((prev) => ({ ...prev, models: true }));
@@ -282,19 +285,20 @@ export default function App() {
         compare_to_truth: compareToTruth,
         models: enabledModels,
         model_eps: modelEps,
+        model_iterations: modelIterations,
         measures: [], // no measures for models-only run
         dataset_filename: dataset.file.name,
       };
 
-      const data = (await apiRun(payload)) as Results;
-
-      // Preserve existing measure results when running models-only.
-      setResults((prev) => {
-        return {
-          measures: prev?.measures ?? data.measures ?? [],
-          models: data.models ?? prev?.models ?? [],
-          notes: data.notes ?? prev?.notes ?? [],
-        } as Results;
+      // Stream intermediate averages (like repair); preserve existing measure results.
+      await apiRunStreaming(payload, (partial: any) => {
+        if (partial?.error) return;
+        const next = partial as Results;
+        setResults((prev) => ({
+          measures: prev?.measures ?? next.measures ?? [],
+          models: next.models ?? prev?.models ?? [],
+          notes: next.notes ?? prev?.notes ?? [],
+        } as Results));
       });
     } finally {
       setIsRunning((prev) => ({ ...prev, models: false }));
