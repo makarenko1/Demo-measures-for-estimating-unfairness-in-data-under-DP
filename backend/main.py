@@ -296,9 +296,12 @@ def _laplace_noisy_nonnegative(value: float, epsilon: float) -> float:
 def _prepare_aggregate_query(df: pd.DataFrame, spec: "AggQuerySpec") -> tuple:
     """Prepare one aggregate query for a fairness criterion "a independent of b, given c".
 
-      - a (first attribute):  the protected attribute grouped inside the subquery (e.g. race)
+      - a (first attribute):  the protected attribute; results are grouped BY this
       - b (second attribute): the score column being aggregated (e.g. decile_score)
-      - c: the admissible/given attribute the outer query groups by (e.g. age_cat); optional
+      - c: the admissible/given attribute conditioned on (inner grouping); optional
+
+    Results are reported per protected group. With an admissible attribute c, the value for a
+    protected group is the aggregate over c of the per-(protected, c) aggregates.
 
     Computes the exact (non-private) per-group value and the per-group Laplace scale used to
     draw DP noise. Noise scale = sensitivity / ε, with sensitivity from the observed range of the
@@ -309,25 +312,25 @@ def _prepare_aggregate_query(df: pd.DataFrame, spec: "AggQuerySpec") -> tuple:
     Returns (group_label, value_label, groups) where each group is
     {"group": str, "trueValue": float, "scale": float}.
     """
-    group_col = (spec.criterion.a or "").strip()   # first attribute  -> inner grouping (protected)
+    prot_col = (spec.criterion.a or "").strip()    # protected -> results grouped BY this
     agg_col = (spec.criterion.b or "").strip()      # second attribute -> aggregated score
-    c = (spec.criterion.c or "").strip()            # admissible/given -> outer grouping
+    c = (spec.criterion.c or "").strip()            # admissible/given -> inner conditioning
     agg = spec.agg
     eps = float(spec.epsilon)
 
-    if not group_col or not agg_col:
+    if not prot_col or not agg_col:
         raise HTTPException(status_code=400, detail="Each query needs at least two criterion attributes.")
-    for col in [group_col, agg_col] + ([c] if c else []):
+    for col in [prot_col, agg_col] + ([c] if c else []):
         if col not in df.columns:
             raise HTTPException(status_code=400, detail=f"Column '{col}' not found in dataset.")
 
     value_label = f"{'avg' if agg == 'average' else 'med'}_{agg_col}"
-    group_label = c or ""
+    group_label = prot_col
 
     # Keep only rows where the aggregated column is numeric.
     a_num = pd.to_numeric(df[agg_col], errors="coerce")
     mask = a_num.notna()
-    cols = [group_col] + ([c] if c else [])
+    cols = [prot_col] + ([c] if c else [])
     sub = df.loc[mask, cols].copy()
     sub["_a"] = a_num[mask].astype(float)
 
@@ -347,23 +350,25 @@ def _prepare_aggregate_query(df: pd.DataFrame, spec: "AggQuerySpec") -> tuple:
 
     groups: list[dict] = []
     if c:
-        # Inner: aggregate the score over each (first-attr, c) group. Outer: aggregate those per c.
-        inner = sub.groupby([group_col, c])["_a"].apply(_agg).reset_index()
-        for cval, grp in inner.groupby(c):
+        # Inner: aggregate the score over each (protected, c) group. Outer: aggregate those
+        # per protected group.
+        inner = sub.groupby([prot_col, c])["_a"].apply(_agg).reset_index()
+        for pval, grp in inner.groupby(prot_col):
             groups.append({
-                "group": str(cval),
+                "group": str(pval),
                 "trueValue": _agg(grp["_a"]),
-                "scale": _scale(int((sub[c] == cval).sum())),
+                "scale": _scale(int((sub[prot_col] == pval).sum())),
             })
-        groups.sort(key=lambda g: g["group"])
     else:
-        inner = sub.groupby([group_col])["_a"].apply(_agg)
-        groups.append({
-            "group": "(all)",
-            "trueValue": _agg(inner),
-            "scale": _scale(int(len(sub))),
-        })
+        # Flat group-by: one aggregate of the score per protected group.
+        for pval, series in sub.groupby(prot_col)["_a"]:
+            groups.append({
+                "group": str(pval),
+                "trueValue": _agg(series),
+                "scale": _scale(int(len(series))),
+            })
 
+    groups.sort(key=lambda g: g["group"])
     return group_label, value_label, groups
 
 

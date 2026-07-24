@@ -247,9 +247,10 @@ function measureOrderIndex(key: MeasureKey): number {
 
 /**
  * Builds an aggregate SQL query for a fairness criterion "a independent of b, given c".
- *  - a (first attribute)  → the protected attribute grouped inside the subquery (e.g. race)
+ *  - a (first attribute)  → the protected attribute; the query groups its results BY this
  *  - b (second attribute) → the score column being aggregated (e.g. decile_score)
- *  - c → the admissible/given attribute the outer query groups by (e.g. age_cat)
+ *  - c → the admissible/given attribute conditioned on (inner grouping); optional
+ * Results are reported by protected group (and, when present, averaged over the admissible group).
  * The aggregate function (AVG / MEDIAN) is chosen per query and adjusts dynamically.
  */
 function buildAggregateQuery(
@@ -257,26 +258,25 @@ function buildAggregateQuery(
   agg: 'average' | 'median',
   table: string
 ): string {
-  const first = (criterion?.a || '').trim();   // inner grouping (protected)
-  const second = (criterion?.b || '').trim();  // aggregated score
-  const c = (criterion?.c || '').trim();       // admissible/given (outer grouping)
-  if (!first || !second) {
+  const prot = (criterion?.a || '').trim();    // protected -> results grouped BY this
+  const score = (criterion?.b || '').trim();   // aggregated score
+  const adm = (criterion?.c || '').trim();     // admissible/given -> inner conditioning
+  if (!prot || !score) {
     return ''; // no criterion yet — QueryWindow renders a plain-text placeholder
   }
   const fn = agg === 'average' ? 'AVG' : 'MEDIAN';
-  const alias = `${agg === 'average' ? 'avg' : 'med'}_${second}`;
-  if (c) {
+  const alias = `${agg === 'average' ? 'avg' : 'med'}_${score}`;
+  if (adm) {
     return (
-      `SELECT ${c}, ${fn}(${alias}) AS ${alias}\n` +
-      `FROM (SELECT ${first}, ${c}, ${fn}(${second}) AS ${alias}\n` +
-      `      FROM ${table} GROUP BY ${first}, ${c}) t\n` +
-      `GROUP BY ${c};`
+      `SELECT ${prot}, ${fn}(${alias}) AS ${alias}\n` +
+      `FROM (SELECT ${prot}, ${adm}, ${fn}(${score}) AS ${alias}\n` +
+      `      FROM ${table} GROUP BY ${prot}, ${adm}) t\n` +
+      `GROUP BY ${prot};`
     );
   }
   return (
-    `SELECT ${fn}(${alias}) AS ${alias}\n` +
-    `FROM (SELECT ${first}, ${fn}(${second}) AS ${alias}\n` +
-    `      FROM ${table} GROUP BY ${first}) t;`
+    `SELECT ${prot}, ${fn}(${score}) AS ${alias}\n` +
+    `FROM ${table} GROUP BY ${prot};`
   );
 }
 
@@ -288,22 +288,22 @@ function buildQueryDescription(
   criterion: CriteriaTriple | undefined,
   agg: 'average' | 'median'
 ): string {
-  const first = (criterion?.a || '').trim();
-  const second = (criterion?.b || '').trim();
-  const c = (criterion?.c || '').trim();
-  if (!first || !second) return '';
+  const prot = (criterion?.a || '').trim();
+  const score = (criterion?.b || '').trim();
+  const adm = (criterion?.c || '').trim();
+  if (!prot || !score) return '';
   const word = agg === 'average' ? 'average' : 'median';
-  if (c) {
+  if (adm) {
     return (
-      `For each combination of "${first}" and "${c}", the query computes the ${word} of "${second}". ` +
-      `It then takes the ${word} of those values across "${first}" within each "${c}" group, giving one ` +
-      `${word} "${second}" per "${c}" group — i.e. how "${second}" varies with "${first}", conditioned on ` +
-      `the admissible attribute "${c}".`
+      `For each combination of "${prot}" and "${adm}", the query computes the ${word} of "${score}". ` +
+      `It then takes the ${word} of those values across "${adm}" within each "${prot}" group, giving one ` +
+      `${word} "${score}" per protected group "${prot}" — i.e. how "${score}" varies with "${prot}", ` +
+      `conditioned on the admissible attribute "${adm}".`
     );
   }
   return (
-    `For each value of "${first}", the query computes the ${word} of "${second}", then takes the ${word} of ` +
-    `those across "${first}" — a single ${word} "${second}" summarising how it varies with "${first}".`
+    `For each value of the protected attribute "${prot}", the query computes the ${word} of "${score}" — ` +
+    `one ${word} "${score}" per "${prot}" group.`
   );
 }
 
@@ -1273,7 +1273,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
         {!collapseQueries && (
         <div className="mt-4">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
             <QueryWindow
               title="Query 1"
               query={aggregateQuery1}
@@ -1285,6 +1285,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               description={queryDesc1}
               result={queryResults?.q1 ?? null}
               compareToTruth={compareToTruth}
+              isLight={isLight}
             />
             <QueryWindow
               title="Query 2"
@@ -1297,6 +1298,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               description={queryDesc2}
               result={queryResults?.q2 ?? null}
               compareToTruth={compareToTruth}
+              isLight={isLight}
             />
           </div>
 
@@ -1421,6 +1423,7 @@ function QueryWindow({
   description,
   result,
   compareToTruth,
+  isLight,
 }: {
   title: string;
   query: string;
@@ -1432,6 +1435,7 @@ function QueryWindow({
   description: string;
   result?: AggQueryResult | null;
   compareToTruth: boolean;
+  isLight: boolean;
 }) {
   const fmt = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? n.toFixed(3) : '—');
   const colSpan = 1 + (result?.groupLabel ? 1 : 0) + (compareToTruth ? 1 : 0);
@@ -1457,10 +1461,16 @@ function QueryWindow({
     : null;
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-slate-900/40 overflow-hidden">
+    <div className="rounded-2xl border border-white/10 bg-slate-900/40 overflow-hidden flex flex-col h-full">
       <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-white/10 bg-white/5">
         <span className="text-2xl font-bold text-white">{title}</span>
-        <div className="inline-flex rounded-full border border-white/15 bg-black/20 p-0.5" role="group" aria-label="Aggregate function">
+        <div
+          className={`inline-flex rounded-full border p-0.5 ${
+            isLight ? 'border-slate-300 bg-slate-200' : 'border-white/15 bg-black/20'
+          }`}
+          role="group"
+          aria-label="Aggregate function"
+        >
           {(['average', 'median'] as const).map((opt) => (
             <button
               key={opt}
@@ -1468,7 +1478,13 @@ function QueryWindow({
               aria-pressed={agg === opt}
               onClick={() => onAggChange(opt)}
               className={`px-3 py-1 text-xl font-semibold rounded-full transition-colors capitalize ${
-                agg === opt ? 'bg-white/15 text-white' : 'text-white/55 hover:text-white/85'
+                agg === opt
+                  ? isLight
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'bg-white/15 text-white'
+                  : isLight
+                    ? 'text-slate-500 hover:text-slate-800'
+                    : 'text-white/55 hover:text-white/85'
               }`}
             >
               {opt}
@@ -1477,9 +1493,10 @@ function QueryWindow({
         </div>
       </div>
       {descNode}
+      {/* Fixed-height SQL box so the ε selector sits at the same level across query windows. */}
       {query ? (
         <pre
-          className="p-4 overflow-x-auto text-xl leading-relaxed font-mono text-white/90 whitespace-pre cursor-help"
+          className="h-44 p-4 overflow-auto text-xl leading-relaxed font-mono text-white/90 whitespace-pre cursor-help"
           onMouseEnter={() => setDescHover(true)}
           onMouseLeave={() => setDescHover(false)}
           onMouseMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
@@ -1487,7 +1504,7 @@ function QueryWindow({
           <SqlHighlight code={query} attrs={attrs} />
         </pre>
       ) : (
-        <p className="p-4 text-xl text-white/65">Add a criterion to this set to generate a query.</p>
+        <p className="h-44 p-4 text-xl text-white/65">Add a criterion to this set to generate a query.</p>
       )}
       <div className="px-4 pb-3">
         <EpsilonControl value={epsilon} onChange={onEpsilonChange} />
