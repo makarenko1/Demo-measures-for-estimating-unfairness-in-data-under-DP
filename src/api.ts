@@ -20,7 +20,7 @@ export const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8000'
  * @returns Parsed response JSON
  * @throws Error with helpful message if request fails
  */
-async function postJson(path: string, payload: unknown) {
+async function postJson(path: string, payload: unknown, signal?: AbortSignal) {
   const url = `${API_BASE}${path}`;
 
   let res: Response;
@@ -29,8 +29,11 @@ async function postJson(path: string, payload: unknown) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     });
   } catch (e: any) {
+    // Propagate user-initiated aborts so callers can distinguish them from real errors.
+    if (signal?.aborted || e?.name === 'AbortError') throw e;
     // Backend unreachable / CORS / network error
     throw new Error(
       `Failed to reach backend at ${url}. ` +
@@ -291,6 +294,6 @@ export function apiExplain(payload: unknown) {
  * @param payload - Aggregate query request
  * @returns Object with a `results` array, one entry per query
  */
-export function apiQuery(payload: unknown) {
-  return postJson('/api/query', payload);
+export function apiQuery(payload: unknown, signal?: AbortSignal) {
+  return postJson('/api/query', payload, signal);
 }

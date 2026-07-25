@@ -106,7 +106,7 @@ export default function App() {
   const [models, setModels] = useState<ModelConfigState>({
     enabled: { random_forest: true, neural_network: true },
     // Default privacy budget (epsilon)
-    epsilon: { random_forest: "10", neural_network: "10" },
+    epsilon: { random_forest: "1", neural_network: "1" },
     // Default number of DP repetitions to average over (std reported at the end)
     iterations: { random_forest: "5", neural_network: "5" },
   });
@@ -121,10 +121,10 @@ export default function App() {
     },
     epsilon: {
       // Default privacy budget (epsilon)
-      mutual_information_baseline: "10",
-      mi_proxy_tvd: "10",
-      repair_maxsat: "10",
-      tuple_contribution: "10",
+      mutual_information_baseline: "1",
+      mi_proxy_tvd: "1",
+      repair_maxsat: "1",
+      tuple_contribution: "1",
     },
     iterations: {
       // Default number of DP repetitions to average over (std reported at the end)
@@ -148,8 +148,9 @@ export default function App() {
   // Error modal state
   const [error, setError] = useState<string | null>(null);
 
-  // Abort controller for cancelling measure runs
+  // Abort controllers for cancelling runs (separate so measures and models can run concurrently)
   const abortControllerRef = useRef<AbortController | null>(null);
+  const modelsAbortRef = useRef<AbortController | null>(null);
 
   // Memoized derived state: which measures are enabled
   const enabledMeasureKeys = useMemo(() => {
@@ -187,10 +188,10 @@ export default function App() {
 
     // Validate eps per enabled measure
     const eps: Record<MeasureKey, number> = {
-      mutual_information_baseline: 10,
-      mi_proxy_tvd: 10,
-      repair_maxsat: 10,
-      tuple_contribution: 10,
+      mutual_information_baseline: 1,
+      mi_proxy_tvd: 1,
+      repair_maxsat: 1,
+      tuple_contribution: 1,
     };
     for (const k of enabledMeasureKeys) {
       eps[k] = validateEpsilon(makeMeasureTitle(k), measures.epsilon[k]);
@@ -285,6 +286,10 @@ export default function App() {
     }
 
     setIsRunning((prev) => ({ ...prev, models: true }));
+
+    // Create abort controller for this run (independent of the measures run).
+    modelsAbortRef.current = new AbortController();
+
     try {
       const csv_text = await dataset.file.text();
 
@@ -302,17 +307,34 @@ export default function App() {
       };
 
       // Stream intermediate averages (like repair); preserve existing measure results.
-      await apiRunStreaming(payload, (partial: any) => {
-        if (partial?.error) return;
-        const next = partial as Results;
-        setResults((prev) => ({
-          measures: prev?.measures ?? next.measures ?? [],
-          models: next.models ?? prev?.models ?? [],
-          notes: next.notes ?? prev?.notes ?? [],
-        } as Results));
-      });
+      await apiRunStreaming(
+        payload,
+        (partial: any) => {
+          if (partial?.error) return;
+          const next = partial as Results;
+          setResults((prev) => ({
+            measures: prev?.measures ?? next.measures ?? [],
+            models: next.models ?? prev?.models ?? [],
+            notes: next.notes ?? prev?.notes ?? [],
+          } as Results));
+        },
+        modelsAbortRef.current.signal
+      );
     } finally {
       setIsRunning((prev) => ({ ...prev, models: false }));
+      modelsAbortRef.current = null;
+    }
+  };
+
+  /**
+   * Handles stopping a running model verification
+   * Aborts the fetch and freezes current results
+   */
+  const handleStopModels = () => {
+    if (modelsAbortRef.current) {
+      modelsAbortRef.current.abort();
+      setIsRunning((prev) => ({ ...prev, models: false }));
+      modelsAbortRef.current = null;
     }
   };
 
@@ -497,6 +519,7 @@ export default function App() {
                     setIsRunning((prev) => ({ ...prev, models: false }));
                   }
                 }}
+                onStopModels={handleStopModels}
                 onRequestExplanation={handleRequestExplanation}
                 onClearResults={() => setResults(null)}
               />

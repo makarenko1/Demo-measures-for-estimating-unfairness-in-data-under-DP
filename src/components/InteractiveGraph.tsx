@@ -33,17 +33,18 @@ function formatValue(v: number): string {
 }
 
 /**
- * Returns appropriate text size class based on number of digits in the label.
- * Larger numbers get smaller text to fit nicely in the space.
+ * Returns appropriate text size class for a value label, by digit count so the size scales with
+ * the number's magnitude. Sizes are enlarged for readability: ≤3 digits (e.g. "0.244") largest,
+ * one step down at 4 digits, two down at 5+ digits.
  */
 function getTextSizeClass(label: string): string {
-  const digitCount = label.length; // includes decimal point and digits
-  if (digitCount <= 5) {
+  const digits = (label.match(/\d/g) ?? []).length;
+  if (digits >= 5) {
     return 'text-base md:text-lg';
-  } else if (digitCount <= 6) {
-    return 'text-sm md:text-base';
+  } else if (digits >= 4) {
+    return 'text-lg md:text-xl';
   } else {
-    return 'text-xs md:text-sm';
+    return 'text-lg md:text-xl';
   }
 }
 
@@ -69,6 +70,17 @@ export default function InteractiveGraph({
   compactLabels?: boolean;
 }) {
   const showLegend = showGroundTruth && !suppressLegend;
+  // Track light/dark theme so the std error bars stay visible in light mode.
+  const [isLight, setIsLight] = useState(false);
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const update = () => setIsLight(document.body.classList.contains('theme-light'));
+    update();
+    const obs = new MutationObserver(update);
+    obs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, []);
+  const stdBarColor = isLight ? 'bg-slate-700' : 'bg-white/85';
   const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null);
   const [hoveredBarType, setHoveredBarType] = useState<'truth' | 'noisy' | null>(null);
   const [isChartHovered, setIsChartHovered] = useState(false);
@@ -195,8 +207,8 @@ export default function InteractiveGraph({
     : null;
 
   return (
-    <div 
-      className="rounded-2xl border border-white/10 bg-white/5 p-5 shadow-glow overflow-visible relative"
+    <div
+      className="rounded-2xl border border-white/10 bg-white/5 p-5 shadow-glow overflow-visible relative h-full flex flex-col"
       // Hint hover should cover the entire histogram card.
       onMouseEnter={() => setIsChartHovered(true)}
       onPointerEnter={() => setIsChartHovered(true)}
@@ -240,6 +252,12 @@ export default function InteractiveGraph({
         </div>
       ) : null}
 
+      {/* Growing spacer: when cards are stretched to equal height (measure row),
+          this absorbs the slack so every card's chart is pushed to the bottom.
+          That keeps the bar-container bottoms aligned across cards regardless of
+          how many lines each title wraps to. */}
+      <div className="flex-1" aria-hidden />
+
       <div
         className="relative mt-4 grid grid-cols-1 sm:grid-cols-2 gap-1 overflow-visible"
         // Allow clicking anywhere within the histogram area (including the gap/gray area)
@@ -274,6 +292,16 @@ export default function InteractiveGraph({
               ? Math.max(4, (trueV / maxVal) * chartHeight)
               : null;
 
+          // Keep the true and noisy value labels at clearly different heights so their (wide)
+          // text never collides when the two bars end up at similar heights.
+          const trueLabelBottom = (hTruth ?? 0) + 6;
+          const noisyTop = stdPx > 0 ? errHigh : h;
+          let noisyLabelBottom = noisyTop + 6;
+          const LABEL_GAP = 16;
+          if (hTruth !== null && Math.abs(noisyLabelBottom - trueLabelBottom) < LABEL_GAP) {
+            noisyLabelBottom = trueLabelBottom + LABEL_GAP;
+          }
+
           // Colors
           // Default scheme (measures): sky/fuchsia.
           // Models scheme: green/orange.
@@ -304,7 +332,7 @@ export default function InteractiveGraph({
                   {/* Ground truth bar (left, darker) */}
                   {hTruth !== null && (
                     <div className="flex-1 relative">
-                      <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedTrueV)}`} style={{ bottom: `${hTruth + 6}px` }}>
+                      <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedTrueV)}`} style={{ bottom: `${trueLabelBottom}px` }}>
                         {formattedTrueV}
                       </div>
                       <div
@@ -335,7 +363,7 @@ export default function InteractiveGraph({
 
                   {/* Estimated bar (right) */}
                   <div className="flex-1 relative">
-                    <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedV)}`} style={{ bottom: `${(stdPx > 0 ? errHigh : h) + 6}px` }}>
+                    <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedV)}`} style={{ bottom: `${noisyLabelBottom}px` }}>
                       {formattedV}
                     </div>
                     {/* Standard-deviation error bar (whisker) */}
@@ -345,9 +373,9 @@ export default function InteractiveGraph({
                         style={{ bottom: `${errLow}px`, height: `${errHigh - errLow}px` }}
                         aria-hidden="true"
                       >
-                        <div className="h-[2px] w-3 rounded bg-white/85" />
-                        <div className="w-[2px] flex-1 bg-white/85" />
-                        <div className="h-[2px] w-3 rounded bg-white/85" />
+                        <div className={`h-[2px] w-3 rounded ${stdBarColor}`} />
+                        <div className={`w-[2px] flex-1 ${stdBarColor}`} />
+                        <div className={`h-[2px] w-3 rounded ${stdBarColor}`} />
                       </div>
                     )}
                     <div

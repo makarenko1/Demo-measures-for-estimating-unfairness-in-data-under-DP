@@ -26,6 +26,8 @@ from __future__ import annotations
 import os
 import io
 import json
+import asyncio
+import threading
 import traceback
 from typing import Literal, Optional, Callable, Any
 
@@ -388,7 +390,10 @@ def run(req: RunRequest, request: Request):
       Subsequent messages update repair measure with new chunk data.
       Final message includes models if applicable.
     """
-    async def generate():
+    # The whole computation is synchronous and CPU-bound (pandas, z3, torch). Run it as a plain
+    # generator in a background thread (see generate() below) so it never blocks the event loop,
+    # letting other endpoints — e.g. /api/query — be served concurrently while this streams.
+    def _produce(stop_event: threading.Event):
         try:
             # Parse CSV and criteria
             df = pd.read_csv(io.StringIO(req.csv_text))
@@ -443,50 +448,53 @@ def run(req: RunRequest, request: Request):
                         out.append(float(var_kk ** 0.5))
                     return out
 
-                nonrepair_idx = [i for i, m in enumerate(req.measures) if m.key != "repair_maxsat"]
-                repair_idx = [i for i, m in enumerate(req.measures) if m.key == "repair_maxsat"]
+                # A step-generator per measure. Advancing it by one step does a unit of work and
+                # mutates the measure's entry in all_results: a full iteration for non-repair
+                # measures, or a single chunk for repair. Round-robin over them (below) so repair
+                # is computed in parallel with the other measures -- one chunk of the first
+                # criteria set, then one chunk of the second, and so on.
 
-                # Non-repair measures: repeat each `iterations` times, streaming the running mean.
-                if nonrepair_idx:
-                    for it in range(max(m_iters[i] for i in nonrepair_idx)):
-                        for idx in nonrepair_idx:
-                            if it >= m_iters[idx]:
-                                continue
-                            m = req.measures[idx]
-                            want_true = req.compare_to_truth and (m_acc[idx]["true"] is None)
-                            values, true_values = _compute_measure_once(m.key, m, df, crit1, crit2, want_true)
-                            a = m_acc[idx]
-                            for kk in (0, 1):
-                                a["sum"][kk] += values[kk]
-                                a["sumsq"][kk] += values[kk] ** 2
-                            a["n"] += 1
-                            if want_true and true_values is not None:
-                                a["true"] = true_values
-                            n = a["n"]
-                            entry = all_results[idx]
-                            entry["main"]["values"] = [a["sum"][kk] / n for kk in (0, 1)]
-                            entry["main"]["trueValues"] = a["true"]
-                            if it == m_iters[idx] - 1 and n > 1:
-                                entry["main"]["stdValues"] = _std_vals(a, n)
-                            if await request.is_disconnected():
-                                return
-                        yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
-
-                # Repair measures: repeat each `iterations` times, but keep per-chunk streaming
-                # within each iteration so the histogram updates as chunks complete.
-                for idx in repair_idx:
+                def _nonrepair_gen(idx):
                     m = req.measures[idx]
-                    entry = all_results[idx]
                     a = m_acc[idx]
+                    entry = all_results[idx]
+                    for it in range(m_iters[idx]):
+                        want_true = req.compare_to_truth and (a["true"] is None)
+                        values, true_values = _compute_measure_once(m.key, m, df, crit1, crit2, want_true)
+                        for kk in (0, 1):
+                            a["sum"][kk] += values[kk]
+                            a["sumsq"][kk] += values[kk] ** 2
+                        a["n"] += 1
+                        if want_true and true_values is not None:
+                            a["true"] = true_values
+                        n = a["n"]
+                        entry["main"]["values"] = [a["sum"][kk] / n for kk in (0, 1)]
+                        entry["main"]["trueValues"] = a["true"]
+                        if it == m_iters[idx] - 1 and n > 1:
+                            entry["main"]["stdValues"] = _std_vals(a, n)
+                        yield
+
+                def _repair_gen(idx):
+                    m = req.measures[idx]
+                    a = m_acc[idx]
+                    entry = all_results[idx]
                     algo = ProxyRepairMaxSat(data=df)
 
                     # Provisional display: mean over completed iterations plus the in-progress
                     # partial totals of the current iteration (so the value animates per chunk).
-                    def _disp(v1_run, v2_run, a=a):
+                    def _disp(v1_run, v2_run):
                         pv1 = _truncate_negative(_avg_measure_value(v1_run, len(crit1)))
                         pv2 = _truncate_negative(_avg_measure_value(v2_run, len(crit2)))
                         nn = a["n"] + 1
                         return [(a["sum"][0] + pv1) / nn, (a["sum"][1] + pv2) / nn]
+
+                    # Running (non-private) value while the true totals stream chunk-by-chunk,
+                    # so the true bar animates alongside the noisy bar during computation.
+                    def _disp_true(t1_run, t2_run):
+                        return [
+                            _truncate_negative(_avg_measure_value(t1_run, len(crit1))),
+                            _truncate_negative(_avg_measure_value(t2_run, len(crit2))),
+                        ]
 
                     for it in range(m_iters[idx]):
                         want_true = req.compare_to_truth and (a["true"] is None)
@@ -507,11 +515,9 @@ def run(req: RunRequest, request: Request):
                                     if tgen1 is not None:
                                         t1_run = float(next(tgen1))
                                         t1_started = True
-                                    if await request.is_disconnected():
-                                        return
                                     entry["main"]["values"] = _disp(v1_run, v2_run)
-                                    entry["main"]["trueValues"] = a["true"]
-                                    yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
+                                    entry["main"]["trueValues"] = _disp_true(t1_run, t2_run) if want_true else a["true"]
+                                    yield  # one chunk of criteria set 1
                                 except StopIteration:
                                     done1 = True
                             if not done2:
@@ -520,11 +526,9 @@ def run(req: RunRequest, request: Request):
                                     if tgen2 is not None:
                                         t2_run = float(next(tgen2))
                                         t2_started = True
-                                    if await request.is_disconnected():
-                                        return
                                     entry["main"]["values"] = _disp(v1_run, v2_run)
-                                    entry["main"]["trueValues"] = a["true"]
-                                    yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
+                                    entry["main"]["trueValues"] = _disp_true(t1_run, t2_run) if want_true else a["true"]
+                                    yield  # one chunk of criteria set 2
                                 except StopIteration:
                                     done2 = True
 
@@ -546,7 +550,28 @@ def run(req: RunRequest, request: Request):
                         entry["main"]["trueValues"] = a["true"]
                         if it == m_iters[idx] - 1 and n > 1:
                             entry["main"]["stdValues"] = _std_vals(a, n)
+                        yield
+
+                step_gens = [
+                    _repair_gen(idx) if m.key == "repair_maxsat" else _nonrepair_gen(idx)
+                    for idx, m in enumerate(req.measures)
+                ]
+
+                # Round-robin: advance every measure one step per round so they progress together,
+                # with repair interleaved chunk-by-chunk with the other measures.
+                active = list(range(len(step_gens)))
+                while active:
+                    still = []
+                    for gi in active:
+                        try:
+                            next(step_gens[gi])
+                        except StopIteration:
+                            continue
+                        still.append(gi)
                         yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
+                        if stop_event.is_set():
+                            return
+                    active = still
 
             # Calculate models if requested (at the end). Each model's DP verification is
             # repeated `iterations` times; noisy values are averaged and streamed after each
@@ -584,6 +609,8 @@ def run(req: RunRequest, request: Request):
 
                 for it in range(max_m_iter):
                     for m in req.models:
+                        if stop_event.is_set():
+                            return
                         if it >= m_iters[m]:
                             continue
                         # Compute the (deterministic) true values only once, on the first iteration.
@@ -617,6 +644,43 @@ def run(req: RunRequest, request: Request):
         except Exception as e:
             error_msg = f"{e}\n\n{traceback.format_exc()}"
             yield json.dumps({"error": error_msg, "measures": [], "models": [], "notes": []}) + "\n"
+
+    async def generate():
+        # Drive _produce() on a worker thread and relay its messages through an async queue.
+        # The event loop only shuffles queue items, so it stays free to serve other requests
+        # (e.g. /api/query) concurrently while the heavy computation runs in the thread.
+        stop_event = threading.Event()
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue()
+        done = object()
+
+        def _pump():
+            try:
+                for msg in _produce(stop_event):
+                    loop.call_soon_threadsafe(q.put_nowait, msg)
+                    if stop_event.is_set():
+                        break
+            finally:
+                loop.call_soon_threadsafe(q.put_nowait, done)
+
+        pump_task = asyncio.create_task(asyncio.to_thread(_pump))
+        disconnected = False
+        try:
+            while True:
+                msg = await q.get()
+                if msg is done:
+                    break
+                if not disconnected:
+                    yield msg
+                    if await request.is_disconnected():
+                        disconnected = True
+                        stop_event.set()  # ask the worker to stop; keep draining until `done`
+        finally:
+            stop_event.set()
+            try:
+                await pump_task
+            except Exception:
+                pass
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")
 

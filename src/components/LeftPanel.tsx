@@ -160,6 +160,7 @@ function EpsilonControl({
   onIterationsChange,
   showIterations = false,
   perIteration = false,
+  topRow,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -167,14 +168,18 @@ function EpsilonControl({
   onIterationsChange?: (v: string) => void;
   showIterations?: boolean;
   perIteration?: boolean;
+  topRow?: React.ReactNode;
 }) {
+  const lblCls = 'text-xl';
+  const inpCls = 'w-40 py-2 text-xl';
   const epsTooltip =
     'Privacy budget (ε) is a parameter in differential privacy that controls the trade-off between ' +
     'privacy and accuracy. Smaller ε means stronger privacy protection, larger ε allows more accurate ' +
     'computations.' +
     (perIteration ? ' It is applied per iteration: the computation is repeated and the results averaged.' : '');
   return (
-    <div className="mt-3 pt-3 border-t border-white/10 space-y-3">
+    <div className="mt-3 pt-3 border-t border-white/10 space-y-1.5">
+      {topRow}
       {showIterations && onIterationsChange && (
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -196,7 +201,7 @@ function EpsilonControl({
       )}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span className="text-xl font-semibold text-white"><span className="text-white/65">Privacy budget ε{perIteration ? ' (per iteration)' : ''}</span></span>
+          <span className={`${lblCls} font-semibold text-white`}><span className="text-white/65">Privacy budget ε{perIteration ? ' (per iteration)' : ''}</span></span>
           <Tooltip label={epsTooltip}>
             <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
           </Tooltip>
@@ -208,7 +213,7 @@ function EpsilonControl({
           placeholder="e.g., 1.0"
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
+          className={`${inpCls} px-3 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60`}
         />
       </div>
     </div>
@@ -216,7 +221,7 @@ function EpsilonControl({
 }
 
 const selectClass =
-  'criteria-select px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 text-lg ' +
+  'criteria-select px-2 py-1 rounded-lg bg-slate-900/70 text-white border border-white/20 text-base ' +
   'focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70';
 
 
@@ -333,6 +338,7 @@ export default function LeftPanel({
   onRunMeasures,
   onStopMeasures,
   onRunModels,
+  onStopModels,
   canRunMeasures,
   canRunModels,
   runningMeasures,
@@ -356,6 +362,7 @@ export default function LeftPanel({
   onRunMeasures: () => void;
   onStopMeasures: () => void;
   onRunModels: () => void;
+  onStopModels: () => void;
   canRunMeasures: boolean;
   canRunModels: boolean;
   runningMeasures: boolean;
@@ -439,9 +446,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Aggregate Queries tab: per-query aggregate function choice and derived SQL.
   const [aggFn1, setAggFn1] = useState<'average' | 'median'>('average');
   const [aggFn2, setAggFn2] = useState<'average' | 'median'>('average');
-  const [queryEps1, setQueryEps1] = useState('10');
-  const [queryEps2, setQueryEps2] = useState('10');
+  const [queryEps1, setQueryEps1] = useState('1');
+  const [queryEps2, setQueryEps2] = useState('1');
   const [runningQueries, setRunningQueries] = useState(false);
+  const queryAbortRef = useRef<AbortController | null>(null);
   const [queryResults, setQueryResults] = useState<{ q1: AggQueryResult | null; q2: AggQueryResult | null } | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
 
@@ -490,6 +498,8 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
     if (!dataset || runningQueries) return;
     setRunningQueries(true);
     setQueryError(null);
+    const controller = new AbortController();
+    queryAbortRef.current = controller;
     try {
       const eps1 = Number(queryEps1);
       const eps2 = Number(queryEps2);
@@ -506,14 +516,26 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           { criterion: criteria2[0], agg: aggFn2, epsilon: eps2 },
         ],
       };
-      const res = (await apiQuery(payload)) as { results?: AggQueryResult[] };
+      const res = (await apiQuery(payload, controller.signal)) as { results?: AggQueryResult[] };
       const [q1 = null, q2 = null] = res.results ?? [];
       setQueryResults({ q1, q2 });
     } catch (e: any) {
-      setQueryError(e?.message ?? 'Failed to run queries.');
-      setQueryResults(null);
+      // Ignore user-initiated stops; only surface real errors.
+      if (!(controller.signal.aborted || e?.name === 'AbortError')) {
+        setQueryError(e?.message ?? 'Failed to run queries.');
+        setQueryResults(null);
+      }
     } finally {
       setRunningQueries(false);
+      queryAbortRef.current = null;
+    }
+  };
+
+  const handleStopQueries = () => {
+    if (queryAbortRef.current) {
+      queryAbortRef.current.abort();
+      setRunningQueries(false);
+      queryAbortRef.current = null;
     }
   };
 
@@ -601,13 +623,13 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   setCompareToTruth(true);
                   setMeasures({
                     enabled: { mutual_information_baseline: true, mi_proxy_tvd: true, repair_maxsat: true, tuple_contribution: true },
-                    epsilon: { mutual_information_baseline: "10", mi_proxy_tvd: "10", repair_maxsat: "10", tuple_contribution: "10" },
+                    epsilon: { mutual_information_baseline: "1", mi_proxy_tvd: "1", repair_maxsat: "1", tuple_contribution: "1" },
                     iterations: { mutual_information_baseline: "5", mi_proxy_tvd: "5", repair_maxsat: "5", tuple_contribution: "5" },
                     tupleK: 200,
                   });
                   setModels({
                     enabled: { random_forest: true, neural_network: true },
-                    epsilon: { random_forest: "10", neural_network: "10" },
+                    epsilon: { random_forest: "1", neural_network: "1" },
                     iterations: { random_forest: "5", neural_network: "5" },
                   });
                   onClearResults();
@@ -755,20 +777,22 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   <span className="text-2xl">)</span> - <span className="text-2xl">optional</span>
                 </span>
 
-                <button
-                  type="button"
-                  className="ml-auto btn-secondary"
-                  onClick={() => {
-                    if (!c1Draft.a || !c1Draft.b) return;
-                    setCriteria1([...criteria1, { ...c1Draft, c: c1Draft.c || undefined }]);
-                    setC1Draft({ a: '', b: '', c: '' });
-                  }}
-                >
-                  Add
-                </button>
-                <button type="button" className="btn-secondary" onClick={() => setOpenC1(false)}>
-                  Close
-                </button>
+                <div className="ml-auto flex gap-2">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      if (!c1Draft.a || !c1Draft.b) return;
+                      setCriteria1([...criteria1, { ...c1Draft, c: c1Draft.c || undefined }]);
+                      setC1Draft({ a: '', b: '', c: '' });
+                    }}
+                  >
+                    Add
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={() => setOpenC1(false)}>
+                    Close
+                  </button>
+                </div>
               </div>
 
               {criteria1.length > 0 && (
@@ -880,20 +904,22 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   <span className="text-2xl">)</span> - <span className="text-2xl">optional</span>
                 </span>
 
-                <button
-                  type="button"
-                  className="ml-auto btn-secondary"
-                  onClick={() => {
-                    if (!c2Draft.a || !c2Draft.b) return;
-                    setCriteria2([...criteria2, { ...c2Draft, c: c2Draft.c || undefined }]);
-                    setC2Draft({ a: '', b: '', c: '' });
-                  }}
-                >
-                  Add
-                </button>
-                <button type="button" className="btn-secondary" onClick={() => setOpenC2(false)}>
-                  Close
-                </button>
+                <div className="ml-auto flex gap-2">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      if (!c2Draft.a || !c2Draft.b) return;
+                      setCriteria2([...criteria2, { ...c2Draft, c: c2Draft.c || undefined }]);
+                      setC2Draft({ a: '', b: '', c: '' });
+                    }}
+                  >
+                    Add
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={() => setOpenC2(false)}>
+                    Close
+                  </button>
+                </div>
               </div>
 
               {criteria2.length > 0 && (
@@ -1049,24 +1075,6 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             />
 
             {measures.enabled.tuple_contribution && (
-              <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <span className="text-xl font-semibold text-white/65">k value</span>
-                  <Tooltip label="k is the number of top-contributing tuples used to approximate the measure (higher k uses more tuples, typically reducing variance but increasing computation).">
-                    <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
-                  </Tooltip>
-                </div>
-                  <input
-                    type="number"
-                    value={measures.tupleK}
-                    onChange={(e) => setMeasures({ ...measures, tupleK: parseInt(e.target.value) || 1 })}
-                    min={1}
-                    className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
-                  />
-                </div>
-            )}
-
-            {measures.enabled.tuple_contribution && (
               <EpsilonControl
                 value={measures.epsilon.tuple_contribution}
                 onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, tuple_contribution: v } })}
@@ -1074,6 +1082,23 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                 onIterationsChange={(v) => setMeasures({ ...measures, iterations: { ...measures.iterations, tuple_contribution: v } })}
                 showIterations={compareToTruth}
                 perIteration
+                topRow={
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xl font-semibold text-white/65">k value</span>
+                      <Tooltip label="k is the number of top-contributing tuples used to approximate the measure (higher k uses more tuples, typically reducing variance but increasing computation).">
+                        <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
+                      </Tooltip>
+                    </div>
+                    <input
+                      type="number"
+                      value={measures.tupleK}
+                      onChange={(e) => setMeasures({ ...measures, tupleK: parseInt(e.target.value) || 1 })}
+                      min={1}
+                      className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
+                    />
+                  </div>
+                }
               />
             )}
           </div>
@@ -1107,7 +1132,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         <div className="mt-6">
           {/* Keep all selected measure histograms on a single row. */}
           {/* Cards flex to fill available width; on narrow viewports, allow horizontal scroll. */}
-          <div className="mt-4 flex flex-nowrap gap-2 overflow-x-auto">
+          <div className="mt-4 flex flex-nowrap items-stretch gap-2 overflow-x-auto">
             {[...results.measures]
               .sort((a, b) => measureOrderIndex(a.measureKey) - measureOrderIndex(b.measureKey))
               .map((m) => (
@@ -1177,9 +1202,14 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           </button>
         </div>
 
+        {/* Both tab panels are stacked in one grid cell so the container is always as tall as
+            the taller panel — keeping the Run button at the same level when switching tabs. */}
+        <div className="grid grid-cols-1 mt-4">
         {/* Machine Learning Models tab */}
-        {modelsTab === 'ml_models' && (
-        <div className="mt-4">
+        <div
+          className={`col-start-1 row-start-1 ${modelsTab === 'ml_models' ? '' : 'invisible pointer-events-none'}`}
+          aria-hidden={modelsTab !== 'ml_models'}
+        >
         <div className="flex items-start justify-between gap-4">
           <div>
             <p className="mt-1 text-2xl text-white/90"><span className="light-black"><span className="text-white/65">Choose models for comparing the unfairness in their results with the measures scores.</span></span></p>
@@ -1251,11 +1281,12 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           </div>
         )}
         </div>
-        )}
 
         {/* Aggregate Queries tab */}
-        {modelsTab === 'aggregate_queries' && (
-        <div className="mt-4">
+        <div
+          className={`col-start-1 row-start-1 ${modelsTab === 'aggregate_queries' ? '' : 'invisible pointer-events-none'}`}
+          aria-hidden={modelsTab !== 'aggregate_queries'}
+        >
         <div className="flex items-start justify-between gap-4">
           <div>
             <p className="mt-1 text-2xl text-white/90"><span className="text-white/65">Aggregate queries derived from the first criterion of each set. Execute the queries to see how the results differ.</span></p>
@@ -1301,46 +1332,27 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               isLight={isLight}
             />
           </div>
-
-          {/* Run Queries button */}
-          <div className="mt-6">
-            <button
-              type="button"
-              className="btn-run-models w-full"
-              disabled={!canRunQueries || runningQueries}
-              onClick={handleRunQueries}
-              title={!canRunQueries ? 'Upload dataset and add at least one criterion to each set' : undefined}
-            >
-              <PlayIcon spinning={runningQueries} />
-              {runningQueries ? 'Running Queries…' : 'Run Queries'}
-            </button>
-            {!canRunQueries && (
-              <p className="mt-2 text-base text-white/55">
-                Tip: upload a CSV and add at least one criterion to each set.
-              </p>
-            )}
-            {queryError && <p className="mt-2 text-base text-rose-300">{queryError}</p>}
-          </div>
         </div>
         )}
         </div>
-        )}
+        </div>
       </div>
 
-      {/* Run Models button */}
+      {/* Run Models button (placed after the stacked panels so it sits at the same level
+          as the Run Queries button when switching tabs). */}
       {modelsTab === 'ml_models' && !collapseModels && (
         <div className="mt-6">
           <button
             type="button"
             className="btn-run-models w-full"
-            disabled={!canRunModels || runningModels}
-            onClick={onRunModels}
-            title={!canRunModels ? 'Upload dataset, add criteria, and enable at least one model' : undefined}
+            disabled={!canRunModels && !runningModels}
+            onClick={runningModels ? onStopModels : onRunModels}
+            title={!canRunModels && !runningModels ? 'Upload dataset, add criteria, and enable at least one model' : undefined}
           >
             <PlayIcon spinning={runningModels} />
-            {runningModels ? 'Running Models…' : 'Run Models'}
+            {runningModels ? 'Stop Models' : 'Run Models'}
           </button>
-          {!canRunModels && (
+          {!canRunModels && !runningModels && (
             <p className="mt-2 text-base text-white/55">
               Tip: upload a CSV, add at least one criterion to each set, and enable at least one model.
             </p>
@@ -1348,11 +1360,33 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         </div>
       )}
 
+      {/* Run Queries button (mirrors the Run Models placement/height). */}
+      {modelsTab === 'aggregate_queries' && !collapseQueries && (
+        <div className="mt-6">
+          <button
+            type="button"
+            className="btn-run-models w-full"
+            disabled={!canRunQueries && !runningQueries}
+            onClick={runningQueries ? handleStopQueries : handleRunQueries}
+            title={!canRunQueries && !runningQueries ? 'Upload dataset and add at least one criterion to each set' : undefined}
+          >
+            <PlayIcon spinning={runningQueries} />
+            {runningQueries ? 'Stop Queries' : 'Run Queries'}
+          </button>
+          {!canRunQueries && !runningQueries && (
+            <p className="mt-2 text-base text-white/55">
+              Tip: upload a CSV and add at least one criterion to each set.
+            </p>
+          )}
+          {queryError && <p className="mt-2 text-base text-rose-300">{queryError}</p>}
+        </div>
+      )}
+
       {/* Models Results */}
       {modelsTab === 'ml_models' && results && results.models && results.models.length > 0 && (
         <div className="mt-6">
           {/* Model histograms, styled exactly like measure histograms */}
-          <div className="mt-4 flex flex-nowrap gap-2 overflow-x-auto justify-center">
+          <div className="mt-4 flex flex-nowrap items-stretch gap-2 overflow-x-auto justify-center">
             {results.models.map((modelBlock) => (
               <div 
                 key={modelBlock.modelKey} 
