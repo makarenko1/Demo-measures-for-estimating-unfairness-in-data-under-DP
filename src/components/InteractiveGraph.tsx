@@ -26,6 +26,24 @@ export interface BarGraphData {
   stdValues?: (number | null)[]; // Std of the DP noise per bar (error bars); measures only
 }
 
+/**
+ * Diagonal darker-line hatch used to visually mark noisy (DP-estimated) bars so they are
+ * distinguishable from the solid true-value bars. Applied as `backgroundImage`, so it layers
+ * on top of the bar's fill color and works in both light and dark themes.
+ *
+ * This is a repeated 8x8 SVG tile rather than a `repeating-linear-gradient`: an angled gradient
+ * is evaluated continuously across the element, so each stripe lands on a different sub-pixel
+ * offset and the lines come out visibly uneven. A tile is rasterized once and repeated, so every
+ * line is identical no matter the element's size. The two corner strokes complete the diagonals
+ * that run off the tile edges, keeping the pattern seamless across tile boundaries.
+ */
+const NOISY_HATCH_TILE =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">' +
+  '<path d="M-1 1 l2 -2 M0 8 l8 -8 M7 9 l2 -2" stroke="rgba(0,0,0,0.30)" stroke-width="1" fill="none"/>' +
+  '</svg>';
+
+export const NOISY_HATCH = `url("data:image/svg+xml,${encodeURIComponent(NOISY_HATCH_TILE)}")`;
+
 function formatValue(v: number): string {
   // Keep a stable precision but drop trailing zeros: 1.230 -> 1.23, 375.000 -> 375.
   const s = Number(v).toFixed(3);
@@ -282,6 +300,9 @@ export default function InteractiveGraph({
           const h = Math.max(4, (v / maxVal) * chartHeight);
 
           // Error bar (±1 std of the DP noise) on the noisy value; measures only.
+          // Drawn strictly to scale: a measure whose std is tiny relative to its own value (the
+          // repair measure, whose Laplace(2*|criteria|/eps) noise is a few units against a value
+          // of ~1e4) gets a sub-pixel whisker and so shows none at all.
           const std = data.stdValues?.[i] ?? null;
           const stdPx = typeof std === 'number' && std > 0 ? (std / maxVal) * chartHeight : 0;
           const errLow = Math.max(0, h - stdPx);
@@ -366,21 +387,37 @@ export default function InteractiveGraph({
                     <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedV)}`} style={{ bottom: `${noisyLabelBottom}px` }}>
                       {formattedV}
                     </div>
-                    {/* Standard-deviation error bar (whisker) */}
+                    {/* Standard-deviation error bar (whisker).
+                        The stem spans exactly ±1 std, but the two caps are positioned
+                        independently and keep a constant 2px thickness (a line width, not a
+                        quantity) instead of being flex children that shrink to nothing inside a
+                        sub-pixel container. A std too small to see therefore collapses to a
+                        single visible line at the top of the bar rather than to nothing. */}
                     {stdPx > 0 && (
-                      <div
-                        className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 flex flex-col items-center justify-between"
-                        style={{ bottom: `${errLow}px`, height: `${errHigh - errLow}px` }}
-                        aria-hidden="true"
-                      >
-                        <div className={`h-[2px] w-3 rounded ${stdBarColor}`} />
-                        <div className={`w-[2px] flex-1 ${stdBarColor}`} />
-                        <div className={`h-[2px] w-3 rounded ${stdBarColor}`} />
-                      </div>
+                      <>
+                        <div
+                          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 w-[2px] ${stdBarColor}`}
+                          style={{ bottom: `${errLow}px`, height: `${errHigh - errLow}px` }}
+                          aria-hidden="true"
+                        />
+                        <div
+                          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 h-[2px] w-3 rounded ${stdBarColor}`}
+                          style={{ bottom: `${errHigh}px`, marginBottom: '-1px' }}
+                          aria-hidden="true"
+                        />
+                        <div
+                          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 h-[2px] w-3 rounded ${stdBarColor}`}
+                          style={{ bottom: `${errLow}px`, marginBottom: '-1px' }}
+                          aria-hidden="true"
+                        />
+                      </>
                     )}
                     <div
                       className={`w-full rounded-t-xl ${explainable ? "cursor-pointer" : "cursor-default"} transition-opacity hover:opacity-80 ${fillClass}`}
-                      style={{ height: `${h}px` }}
+                      style={{
+                        height: `${h}px`,
+                        backgroundImage: NOISY_HATCH,
+                      }}
                       onPointerEnter={() => {
                         setHoveredBarIndex(i);
                         setHoveredBarType('noisy');
@@ -426,7 +463,7 @@ export default function InteractiveGraph({
             <span className="text-lg md:text-xl text-white/85">True Value</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-sky-400/70" />
+            <div className="w-6 h-6 rounded bg-sky-400/70" style={{ backgroundImage: NOISY_HATCH }} />
             <span className="text-lg md:text-xl text-white/85">Noisy Value</span>
           </div>
           <div className="flex items-center gap-2">
@@ -434,7 +471,7 @@ export default function InteractiveGraph({
             <span className="text-lg md:text-xl text-white/85">True Value</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded bg-fuchsia-400/70" />
+            <div className="w-6 h-6 rounded bg-fuchsia-400/70" style={{ backgroundImage: NOISY_HATCH }} />
             <span className="text-lg md:text-xl text-white/85">Noisy Value</span>
           </div>
         </div>

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, Upload, HelpCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import Tooltip from './Tooltip';
-import InteractiveGraph, { BarGraphData } from './InteractiveGraph';
+import InteractiveGraph, { BarGraphData, NOISY_HATCH } from './InteractiveGraph';
 import { apiQuery } from '../api';
 
 export type UploadedDataset = {
@@ -562,7 +562,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
     <div className="glass-card p-6">
       {/* Upload */}
       <div className="space-y-2">
-        <label className="label text-3xl font-extrabold text-white">Dataset</label>
+        <label className="label text-3xl font-extrabold text-white">Dataset Initialization</label>
 
         <div
           className={[
@@ -1159,9 +1159,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             <div className="mt-4 flex justify-center">
               <div className="grid grid-cols-2 gap-y-2 gap-x-6">
                 <LegendItem colorClass="bg-sky-600/70" label="True (Criteria set 1)" />
-                <LegendItem colorClass="bg-sky-400/70" label="Noisy (Criteria set 1)" />
+                <LegendItem colorClass="bg-sky-400/70" label="Noisy (Criteria set 1)" hatched />
                 <LegendItem colorClass="bg-fuchsia-600/70" label="True (Criteria set 2)" />
-                <LegendItem colorClass="bg-fuchsia-400/70" label="Noisy (Criteria set 2)" />
+                <LegendItem colorClass="bg-fuchsia-400/70" label="Noisy (Criteria set 2)" hatched />
               </div>
             </div>
           )}
@@ -1414,9 +1414,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             <div className="mt-4 flex justify-center">
               <div className="grid grid-cols-2 gap-y-2 gap-x-6">
                 <LegendItem colorClass="bg-emerald-600/70" label="True (Criteria set 1)" />
-                <LegendItem colorClass="bg-emerald-400/70" label="Noisy (Criteria set 1)" />
+                <LegendItem colorClass="bg-emerald-400/70" label="Noisy (Criteria set 1)" hatched />
                 <LegendItem colorClass="bg-orange-600/70" label="True (Criteria set 2)" />
-                <LegendItem colorClass="bg-orange-400/70" label="Noisy (Criteria set 2)" />
+                <LegendItem colorClass="bg-orange-400/70" label="Noisy (Criteria set 2)" hatched />
               </div>
             </div>
           )}
@@ -1584,10 +1584,10 @@ function PlayIcon({ spinning }: { spinning: boolean }) {
   );
 }
 
-function LegendItem({ colorClass, label }: { colorClass: string; label: string }) {
+function LegendItem({ colorClass, label, hatched = false }: { colorClass: string; label: string; hatched?: boolean }) {
   return (
     <div className="flex items-center gap-2">
-      <div className={`w-5 h-5 rounded ${colorClass}`} />
+      <div className={`w-5 h-5 rounded ${colorClass}`} style={hatched ? { backgroundImage: NOISY_HATCH } : undefined} />
       <span className="text-xl md:text-2xl text-white/85">{label}</span>
     </div>
   );

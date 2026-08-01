@@ -260,7 +260,10 @@ def _compute_measure_once(
         v1 = _avg_measure_value(algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False), len(crit1))
         v2 = _avg_measure_value(algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False), len(crit2))
 
-    values = [_truncate_negative(float(v1)), _truncate_negative(float(v2))]
+    # Returned raw: the DP mechanism can push a single draw below zero, and truncating here would
+    # bias the mean of the repetitions upwards and narrow the std. Truncation is applied once, to
+    # the averaged value that is actually reported (see the callers).
+    values = [float(v1), float(v2)]
 
     true_values = None
     if want_true:
@@ -280,7 +283,12 @@ def _compute_measure_once(
 
 
 def _truncate_negative(value: float) -> float:
-    """Truncate negative values to 0."""
+    """Truncate negative values to 0.
+
+    Applied only to the value that is finally reported, never to the individual DP draws that are
+    averaged: clipping each draw would make the mean of the repetitions optimistic and shrink the
+    reported std for measures whose true value sits close to zero.
+    """
     return max(0.0, value)
 
 
@@ -413,7 +421,7 @@ def run(req: RunRequest, request: Request):
 
             # Build measure entries in request order. Each measure is repeated `iterations`
             # times; noisy values are averaged and streamed after each iteration (like repair),
-            # and the standard deviation across runs is reported once the measure finishes.
+            # and the standard deviation across runs is reported from the second iteration on.
             all_results = []
             m_acc = []  # per-measure accumulators: running sum/sumsq for [set1, set2] + true values
             _titles = {
@@ -468,9 +476,14 @@ def run(req: RunRequest, request: Request):
                         if want_true and true_values is not None:
                             a["true"] = true_values
                         n = a["n"]
-                        entry["main"]["values"] = [a["sum"][kk] / n for kk in (0, 1)]
+                        # Raw (possibly negative) draws are averaged; only the reported mean is
+                        # truncated at zero.
+                        entry["main"]["values"] = [_truncate_negative(a["sum"][kk] / n) for kk in (0, 1)]
                         entry["main"]["trueValues"] = a["true"]
-                        if it == m_iters[idx] - 1 and n > 1:
+                        # Report the std from the second completed iteration onwards (rather than
+                        # only on the last one) so error bars appear as the run progresses and
+                        # survive an early stop.
+                        if n > 1:
                             entry["main"]["stdValues"] = _std_vals(a, n)
                         yield
 
@@ -480,13 +493,21 @@ def run(req: RunRequest, request: Request):
                     entry = all_results[idx]
                     algo = ProxyRepairMaxSat(data=df)
 
-                    # Provisional display: mean over completed iterations plus the in-progress
-                    # partial totals of the current iteration (so the value animates per chunk).
+                    # Provisional display while a run is in progress.
+                    #
+                    # Until the first run completes there is nothing final to show, so the bar
+                    # animates from the in-progress chunk totals. Once at least one run has
+                    # finished we show the mean over *completed* runs only: folding a partial
+                    # total into the average would drag the displayed value far below the real
+                    # one for most of every subsequent iteration.
+                    # Either way the truncation happens here, on the value being displayed, not on
+                    # the per-run values folded into the accumulator.
                     def _disp(v1_run, v2_run):
+                        if a["n"] > 0:
+                            return [_truncate_negative(a["sum"][k] / a["n"]) for k in (0, 1)]
                         pv1 = _truncate_negative(_avg_measure_value(v1_run, len(crit1)))
                         pv2 = _truncate_negative(_avg_measure_value(v2_run, len(crit2)))
-                        nn = a["n"] + 1
-                        return [(a["sum"][0] + pv1) / nn, (a["sum"][1] + pv2) / nn]
+                        return [pv1, pv2]
 
                     # Running (non-private) value while the true totals stream chunk-by-chunk,
                     # so the true bar animates alongside the noisy bar during computation.
@@ -532,9 +553,11 @@ def run(req: RunRequest, request: Request):
                                 except StopIteration:
                                     done2 = True
 
-                        # Fold this iteration's finals into the running mean.
-                        fv1 = _truncate_negative(_avg_measure_value(v1_run, len(crit1)))
-                        fv2 = _truncate_negative(_avg_measure_value(v2_run, len(crit2)))
+                        # Fold this iteration's finals into the running mean, untruncated -- the DP
+                        # noise may have pushed them below zero, and clipping before averaging
+                        # would bias the mean up and shrink the std.
+                        fv1 = _avg_measure_value(v1_run, len(crit1))
+                        fv2 = _avg_measure_value(v2_run, len(crit2))
                         a["sum"][0] += fv1
                         a["sum"][1] += fv2
                         a["sumsq"][0] += fv1 ** 2
@@ -546,10 +569,21 @@ def run(req: RunRequest, request: Request):
                                 _truncate_negative(_avg_measure_value(t2_run, len(crit2))),
                             ]
                         n = a["n"]
-                        entry["main"]["values"] = [a["sum"][0] / n, a["sum"][1] / n]
+                        entry["main"]["values"] = [_truncate_negative(a["sum"][k] / n) for k in (0, 1)]
                         entry["main"]["trueValues"] = a["true"]
-                        if it == m_iters[idx] - 1 and n > 1:
+                        # Repair is slow enough that a demo often only gets through one run, and a
+                        # single sample has no empirical std. It does have a known one: the measure
+                        # adds a single Laplace(2*|criteria|/eps) draw to the total repair size and
+                        # the reported value divides that total by |criteria|, so the std of a
+                        # one-run estimate is sqrt(2) * (2*|criteria|/eps) / |criteria| =
+                        # 2*sqrt(2)/eps, whatever the criteria set. From the second run on, use the
+                        # empirical std across runs instead.
+                        if n > 1:
                             entry["main"]["stdValues"] = _std_vals(a, n)
+                        else:
+                            eps = float(m.epsilon)
+                            analytic = (2.0 * (2.0 ** 0.5) / eps) if eps > 0 else 0.0
+                            entry["main"]["stdValues"] = [analytic, analytic]
                         yield
 
                 step_gens = [
@@ -588,7 +622,8 @@ def run(req: RunRequest, request: Request):
                     for m in req.models:
                         a = m_acc[m]
                         n = a["n"]
-                        values = [(a["sum"][k] / n) if n > 0 else 0.0 for k in (0, 1)]
+                        # Raw per-run values are averaged; only the reported mean is truncated.
+                        values = [_truncate_negative(a["sum"][k] / n) if n > 0 else 0.0 for k in (0, 1)]
                         std_values = None
                         if final and n > 1:
                             std_values = []

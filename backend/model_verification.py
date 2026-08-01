@@ -404,7 +404,10 @@ def verify_models_for_criteria_sets(
 
         noisy1 = _verify_one_model(df_full, criteria_set1, m, epsilon=eps, dataset_filename=dataset_filename)
         noisy2 = _verify_one_model(df_full, criteria_set2, m, epsilon=eps, dataset_filename=dataset_filename)
-        values = [max(0.0, noisy1), max(0.0, noisy2)]
+        # Returned raw: DP noise can push a single run below zero. The caller repeats this
+        # verification and averages the runs, and truncates only the reported average -- clipping
+        # here would bias that average up and narrow the std reported with it.
+        values = [noisy1, noisy2]
 
         true_values = None
         if compare_to_truth:
