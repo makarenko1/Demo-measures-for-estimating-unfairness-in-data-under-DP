@@ -71,6 +71,133 @@ def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_
         return "Could not parse Gemini response"
 
 
+def _criteria_text(criteria_set) -> str:
+    """Render a criteria set as "a independent of b, given c" clauses."""
+    if not criteria_set:
+        return "(not provided)"
+    parts = []
+    for triple in criteria_set:
+        if not triple:
+            continue
+        if len(triple) >= 3 and triple[2]:
+            parts.append(f"{triple[0]} independent of {triple[1]}, given {triple[2]}")
+        else:
+            parts.append(f"{triple[0]} independent of {triple[1]}")
+    return "; ".join(parts)
+
+
+# Appended to every release-only explanation so a reader can always tell which of the two
+# explanation modes produced the text in front of them.
+_DP_ONLY_FOOTER = (
+    "\n\n(This explanation was produced from differentially private outputs only — the noisy "
+    "scores, their noise scale and the criteria. No records from the dataset were sent.)"
+)
+
+
+def explain_from_dp_release(
+    *,
+    measure_title: str,
+    clicked_label: str,
+    bars: list[dict],
+    criteria_set=None,
+    criterion_description: Optional[str] = None,
+    epsilon: Optional[float] = None,
+    row_count: Optional[int] = None,
+    column_count: Optional[int] = None,
+    api_key: Optional[str] = None,
+) -> str:
+    """Explain an unfairness score using only differentially private outputs.
+
+    The companion path, analyze_unfair_tuples(), sends actual records and so can only be used
+    where non-private data is already on display. This one is given nothing but what the demo
+    has already released: the noisy score for each criteria set, the exact standard deviation
+    of the noise on it, the epsilon it was spent at, the criteria (column names, not values)
+    and the dataset's dimensions. Every one of those is already visible in the UI, so the
+    explanation adds no disclosure on top of running the measure.
+
+    That restriction changes what the explanation can say. It cannot describe which kinds of
+    records drive the unfairness -- that needs the records. What it can do, and what the prompt
+    asks for, is read the released numbers properly: compare the criteria sets, and weigh the
+    gap between them against the noise, which is possible here because the std is exact rather
+    than estimated.
+
+    `bars` is [{"label": str, "value": float, "std": float | None}, ...] for the whole chart.
+    """
+    key = _get_gemini_key(api_key)
+    if not key:
+        return (
+            "Gemini explanation is unavailable because the Gemini API key isn't configured for the backend. "
+            "Set GEMINI_API_KEY in backend/.env (or as an environment variable) and restart the backend."
+        )
+
+    lines: list[str] = []
+    for bar in bars or []:
+        if not isinstance(bar, dict):
+            continue
+        label = str(bar.get("label", "?"))
+        try:
+            value = float(bar.get("value", 0.0))
+        except (TypeError, ValueError):
+            continue
+        std = bar.get("std")
+        try:
+            std = float(std) if std is not None else None
+        except (TypeError, ValueError):
+            std = None
+        if std is not None and std > 0:
+            # How many noise standard deviations the score sits above zero. This is the one
+            # calibration the model cannot work out on its own but that decides whether a
+            # score is evidence of unfairness or just noise.
+            lines.append(
+                f"- {label}: noisy score {value:.6g}, noise std {std:.6g} "
+                f"({value / std:.1f} standard deviations above zero)"
+            )
+        else:
+            lines.append(f"- {label}: noisy score {value:.6g}")
+    bars_text = "\n".join(lines) if lines else "(no scores provided)"
+
+    context: list[str] = []
+    if epsilon is not None:
+        context.append(f"privacy budget epsilon = {epsilon:g} per release")
+    if row_count is not None:
+        context.append(f"{row_count} rows")
+    if column_count is not None:
+        context.append(f"{column_count} columns")
+    context_text = "; ".join(context) if context else "(not provided)"
+
+    prompt = (
+        "You are a data scientist reading the output of a differentially private unfairness "
+        "measure. You have NO access to the underlying records: everything below is a privatised "
+        "release, and you must not invent record-level detail or name groups you were not given.\n\n"
+        f"Measure: {measure_title}\n"
+        f"The user asked about: {clicked_label}\n"
+        f"Fairness criteria: {_criteria_text(criteria_set)}\n"
+        f"What the criteria mean: {criterion_description or 'fairness criterion'}\n"
+        f"Dataset context: {context_text}\n"
+        f"Released scores (Laplace noise, so the std below is exact, not estimated):\n{bars_text}\n\n"
+        "Write a short paragraph that: (1) says in plain words what this measure's score means "
+        "for the criteria the user asked about; (2) compares the criteria sets and says which "
+        "shows more unfairness; (3) judges whether the difference between them is larger than "
+        "the privacy noise, using the standard deviations given -- a gap of a few std is real, a "
+        "gap within one std could be noise alone; and (4) states plainly that identifying which "
+        "records drive the unfairness is not possible from private output alone. Reference the "
+        "attribute names from the criteria. Do not speculate about specific groups or values."
+    )
+
+    system_prompt = (
+        "You explain differentially private fairness measurements in simple English. "
+        "Use short sentences. Avoid jargon. Output one paragraph. "
+        "Never invent data you were not given, and never describe individual records. "
+        "Be explicit when the privacy noise is too large to draw a conclusion."
+    )
+
+    model = os.getenv("GEMINI_EXPLAIN_MODEL", "gemini-2.5-flash")
+    text = _gemini_generate_text(api_key=key, model=model, system_prompt=system_prompt, user_prompt=prompt)
+    if text.startswith("Error communicating with Gemini"):
+        return text
+    return text.rstrip() + _DP_ONLY_FOOTER
+
+
 def analyze_unfair_tuples(
     tuples: list[dict],
     dataset_shape: tuple[int, int],

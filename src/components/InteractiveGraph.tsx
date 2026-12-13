@@ -5,6 +5,7 @@
  * Features:
  * - Hover hints showing bar values
  * - Click-to-explain functionality (for repair measure)
+ * - Error-bar whiskers (+/-1 std of the DP noise) on the noisy values
  * - Admin mode: displays both ground truth and noisy values side-by-side
  * - Ground truth bars are darker and positioned on the left
  * - Legend showing color scheme (only in admin mode)
@@ -23,7 +24,10 @@ export interface BarGraphData {
   categories: string[];      // Category labels (e.g., "Criteria set 1", "Criteria set 2")
   values: number[];          // Noisy values (with differential privacy)
   trueValues?: number[];     // Ground truth values (only in admin mode)
-  stdValues?: (number | null)[]; // Std of the DP noise per bar (error bars); measures only
+  stdValues?: (number | null)[]; // Std of the DP noise per bar (error bars)
+  // Mean |release - truth| over the DP repetitions, with the observed range. Needs the
+  // non-private value, so admin mode only. Consumed by the error-vs-budget panel.
+  measuredError?: { mean: number[]; min: number[]; max: number[]; runs: number } | null;
 }
 
 /**
@@ -98,7 +102,10 @@ export default function InteractiveGraph({
     obs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     return () => obs.disconnect();
   }, []);
-  const stdBarColor = isLight ? 'bg-slate-700' : 'bg-white/85';
+  // Dark grey on the light theme (the one the paper figures are captured in). The dark theme
+  // puts the upper half of the whisker against a near-black card, where a dark grey would
+  // disappear, so it steps up to a mid grey there rather than switching to white.
+  const stdBarColor = isLight ? '#3f3f46' : '#a1a1aa';
   const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null);
   const [hoveredBarType, setHoveredBarType] = useState<'truth' | 'noisy' | null>(null);
   const [isChartHovered, setIsChartHovered] = useState(false);
@@ -166,7 +173,7 @@ export default function InteractiveGraph({
     void triggerExplanation(barIndex ?? 0);
   };
 
-  // Include value + std so error-bar caps stay inside the chart area.
+  // Include the whisker's upper end so error-bar caps stay inside the chart area.
   const valuePlusStd = data.values.map((v, i) => v + (data.stdValues?.[i] ?? 0));
   const maxVal = Math.max(1e-9, ...valuePlusStd, ...(data.trueValues ?? []));
   const chartHeight = 150; // px
@@ -299,10 +306,11 @@ export default function InteractiveGraph({
 
           const h = Math.max(4, (v / maxVal) * chartHeight);
 
-          // Error bar (±1 std of the DP noise) on the noisy value; measures only.
+          // Error bar: +/-1 std of the DP noise, i.e. the spread of a single epsilon-DP
+          // release, around the plotted mean over the repetitions.
           // Drawn strictly to scale: a measure whose std is tiny relative to its own value (the
           // repair measure, whose Laplace(2*|criteria|/eps) noise is a few units against a value
-          // of ~1e4) gets a sub-pixel whisker and so shows none at all.
+          // of ~1e4) gets a sub-pixel whisker and so shows almost none at all.
           const std = data.stdValues?.[i] ?? null;
           const stdPx = typeof std === 'number' && std > 0 ? (std / maxVal) * chartHeight : 0;
           const errLow = Math.max(0, h - stdPx);
@@ -387,27 +395,28 @@ export default function InteractiveGraph({
                     <div className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-1 font-semibold text-white/90 ${getTextSizeClass(formattedV)}`} style={{ bottom: `${noisyLabelBottom}px` }}>
                       {formattedV}
                     </div>
-                    {/* Standard-deviation error bar (whisker).
-                        The stem spans exactly ±1 std, but the two caps are positioned
+                    {/* Standard-deviation whisker: a stem spanning +/-1 std, with a stopper
+                        (a short line parallel to the bar top) at each end.
+                        The stem spans exactly +/-1 std, but the two stoppers are positioned
                         independently and keep a constant 2px thickness (a line width, not a
                         quantity) instead of being flex children that shrink to nothing inside a
-                        sub-pixel container. A std too small to see therefore collapses to a
+                        sub-pixel container. A std too narrow to see therefore collapses to a
                         single visible line at the top of the bar rather than to nothing. */}
                     {stdPx > 0 && (
                       <>
                         <div
-                          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 w-[2px] ${stdBarColor}`}
-                          style={{ bottom: `${errLow}px`, height: `${errHigh - errLow}px` }}
+                          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 w-[2px]"
+                          style={{ bottom: `${errLow}px`, height: `${errHigh - errLow}px`, backgroundColor: stdBarColor }}
                           aria-hidden="true"
                         />
                         <div
-                          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 h-[2px] w-3 rounded ${stdBarColor}`}
-                          style={{ bottom: `${errHigh}px`, marginBottom: '-1px' }}
+                          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 h-[2px] w-3 rounded"
+                          style={{ bottom: `${errHigh}px`, marginBottom: '-1px', backgroundColor: stdBarColor }}
                           aria-hidden="true"
                         />
                         <div
-                          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 h-[2px] w-3 rounded ${stdBarColor}`}
-                          style={{ bottom: `${errLow}px`, marginBottom: '-1px' }}
+                          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 h-[2px] w-3 rounded"
+                          style={{ bottom: `${errLow}px`, marginBottom: '-1px', backgroundColor: stdBarColor }}
                           aria-hidden="true"
                         />
                       </>

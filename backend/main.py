@@ -45,7 +45,7 @@ from .measures.mutual_information import MutualInformation
 from .measures.proxy_repair_maxsat import ProxyRepairMaxSat
 from .measures.tuple_contribution import TupleContribution
 from .model_verification import verify_models_for_criteria_sets
-from .gemini_integration import analyze_unfair_tuples
+from .gemini_integration import analyze_unfair_tuples, explain_from_dp_release
 
 # Load environment variables (e.g., GEMINI_API_KEY) from backend/.env reliably,
 # regardless of where the server is started from.
@@ -77,7 +77,9 @@ class MeasureRequest(BaseModel):
     key: MeasureKey                          # Which measure to calculate
     epsilon: float = Field(..., ge=0.0)     # Privacy budget for differential privacy (per iteration)
     tuple_k: Optional[int] = None           # For tuple contribution: top-k tuples to consider
-    # Number of DP repetitions to average over; std across runs is reported. Defaults to 5.
+    # Number of DP repetitions to average over. The histogram's error bar does not come from
+    # these -- a measure's noise std is known exactly from its sensitivity -- but the measured
+    # point on the error-vs-budget curve does, and averages over this many releases. Defaults to 5.
     iterations: int = Field(5, ge=1)
 
 
@@ -120,6 +122,16 @@ class ExplainRequest(BaseModel):
     criteria_set: Optional[list[list[str]]] = None
     # Optional: measure key (e.g., 'repair_maxsat') to adjust tuple sampling rules
     measure_key: Optional[str] = None
+
+    # --- Differentially private release context -------------------------------------------
+    # Sent in every mode, and the *only* thing sent when admin mode is off. Each field is
+    # already on screen, so forwarding it to the LLM discloses nothing beyond running the
+    # measure -- unlike unfair_tuples above, which are exact records.
+    # Every bar of the chart as {"label": str, "value": float, "std": float | None}.
+    all_bars: Optional[list[dict]] = None
+    epsilon: Optional[float] = None          # budget this measure was computed at
+    row_count: Optional[int] = None
+    column_count: Optional[int] = None
 
 
 class AggQuerySpec(BaseModel):
@@ -228,6 +240,80 @@ def _avg_measure_value(total: float, n: int) -> float:
     return float(total) / float(max(1, n))
 
 
+def _accumulate_error(acc: dict, values: list) -> None:
+    """Fold one release's distance from the non-private value into the accumulator.
+
+    No-op until the ground truth is known (it is computed on the first iteration), and so a
+    no-op entirely when compare_to_truth is off -- there is nothing to measure error against.
+    """
+    if acc.get("true") is None:
+        return
+    for k in (0, 1):
+        e = abs(float(values[k]) - float(acc["true"][k]))
+        acc["errsum"][k] += e
+        acc["errn"][k] += 1
+        acc["errmin"][k] = e if acc["errmin"][k] is None else min(acc["errmin"][k], e)
+        acc["errmax"][k] = e if acc["errmax"][k] is None else max(acc["errmax"][k], e)
+
+
+def _measured_error(acc: dict) -> Optional[dict]:
+    """Mean |release - truth| over the repetitions, per criteria set, with the observed range.
+
+    This is the empirical counterpart of the analytic noise scale, and it is deliberately the
+    mean of the *errors* of individual releases rather than the error of their mean -- the
+    distinction the paper's experiment relies on. Averaging the releases first would shrink the
+    deviation by roughly sqrt(repetitions), putting the point systematically below the
+    E|Laplace(b)| = b curve it is meant to be compared against.
+
+    Returns None until at least one release has been compared against the truth.
+    """
+    if acc["errn"][0] <= 0 or acc["errn"][1] <= 0:
+        return None
+    return {
+        "mean": [acc["errsum"][k] / acc["errn"][k] for k in (0, 1)],
+        "min": [float(acc["errmin"][k]) for k in (0, 1)],
+        "max": [float(acc["errmax"][k]) for k in (0, 1)],
+        "runs": int(min(acc["errn"][0], acc["errn"][1])),
+    }
+
+
+def _laplace_std(sensitivity, epsilon, n_criteria: int):
+    """Exact std of the DP noise on one reported measure value, or None if there is none.
+
+    Every measure adds a single Laplace(sensitivity / eps) draw to its total over the criteria
+    set, and the reported value divides that total by |criteria|; the noise on it is therefore
+    Laplace(sensitivity / (eps * |criteria|)), whose std is sqrt(2) times that scale.
+
+    This is exact at any number of repetitions, including the first, where a sample std across
+    runs does not exist at all -- and it stays exact where that sample std, built from a handful
+    of draws, carries ~35% error at five repetitions and is biased low.
+
+    Each measure's sensitivity happens to be proportional to |criteria|, so the |criteria| terms
+    cancel and the result does not depend on the size of the criteria set. It is still computed
+    from the sensitivity the measure reports rather than hard-coded here, so it follows any
+    change to a measure's sensitivity analysis.
+    """
+    if sensitivity is None or epsilon is None or n_criteria <= 0:
+        return None
+    eps = float(epsilon)
+    if eps <= 0:
+        return None
+    return float((2.0 ** 0.5) * float(sensitivity) / (eps * n_criteria))
+
+
+def _noisy_draw(algo, criteria: list, epsilon, **kwargs) -> tuple:
+    """One DP draw of `algo` over `criteria`, as (reported value, exact std of its noise).
+
+    The sensitivity has to be read straight after the call: every measure resets
+    `last_sensitivity` at the top of calculate(), so the later non-private call that produces
+    ground-truth values would clear it.
+    """
+    total = algo.calculate(criteria, epsilon=epsilon, encode_and_clean=False, **kwargs)
+    value = _avg_measure_value(total, len(criteria))
+    std = _laplace_std(getattr(algo, "last_sensitivity", None), epsilon, len(criteria))
+    return float(value), std
+
+
 def _compute_measure_once(
     key: str,
     m: "MeasureRequest",
@@ -238,32 +324,37 @@ def _compute_measure_once(
 ) -> tuple:
     """Compute one DP draw of a measure for both criteria sets.
 
-    Returns (values, true_values) where each is [set1, set2] (true_values is None unless
-    want_true). Values are per-criterion averaged and truncated to be non-negative. Used by the
-    iteration loop, which repeats this and averages the results (with a std across runs).
+    Returns (values, true_values, std_values) where each is [set1, set2] (true_values is None
+    unless want_true). Values are per-criterion averaged, raw (see below). std_values is the
+    exact std of the DP noise on each value, which the caller reports as the error bar.
+
+    The two criteria sets can carry different noise: tuple contribution's sensitivity depends on
+    whether the set conditions on an admissible attribute, so each set's std is read from the
+    draw that produced it rather than assumed shared.
     """
     if key == "mutual_information_baseline":
         algo = MutualInformation(data=df)
-        v1 = _avg_measure_value(algo.calculate(crit1, epsilon=float(m.epsilon), encode_and_clean=False), len(crit1))
-        v2 = _avg_measure_value(algo.calculate(crit2, epsilon=float(m.epsilon), encode_and_clean=False), len(crit2))
+        v1, s1 = _noisy_draw(algo, crit1, float(m.epsilon))
+        v2, s2 = _noisy_draw(algo, crit2, float(m.epsilon))
     elif key == "mi_proxy_tvd":
         algo = ProxyMutualInformationTVD(data=df)
-        v1 = _avg_measure_value(algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False), len(crit1))
-        v2 = _avg_measure_value(algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False), len(crit2))
+        v1, s1 = _noisy_draw(algo, crit1, m.epsilon)
+        v2, s2 = _noisy_draw(algo, crit2, m.epsilon)
     elif key == "tuple_contribution":
         algo = TupleContribution(data=df)
         k = int(m.tuple_k or 200)
-        v1 = _avg_measure_value(algo.calculate(crit1, k=k, epsilon=m.epsilon, encode_and_clean=False), len(crit1))
-        v2 = _avg_measure_value(algo.calculate(crit2, k=k, epsilon=m.epsilon, encode_and_clean=False), len(crit2))
+        v1, s1 = _noisy_draw(algo, crit1, m.epsilon, k=k)
+        v2, s2 = _noisy_draw(algo, crit2, m.epsilon, k=k)
     else:  # repair_maxsat
         algo = ProxyRepairMaxSat(data=df)
-        v1 = _avg_measure_value(algo.calculate(crit1, epsilon=m.epsilon, encode_and_clean=False), len(crit1))
-        v2 = _avg_measure_value(algo.calculate(crit2, epsilon=m.epsilon, encode_and_clean=False), len(crit2))
+        v1, s1 = _noisy_draw(algo, crit1, m.epsilon)
+        v2, s2 = _noisy_draw(algo, crit2, m.epsilon)
 
     # Returned raw: the DP mechanism can push a single draw below zero, and truncating here would
     # bias the mean of the repetitions upwards and narrow the std. Truncation is applied once, to
     # the averaged value that is actually reported (see the callers).
     values = [float(v1), float(v2)]
+    std_values = [s1, s2]
 
     true_values = None
     if want_true:
@@ -279,7 +370,7 @@ def _compute_measure_once(
             t2 = _avg_measure_value(algo.calculate(crit2, epsilon=None, encode_and_clean=False), len(crit2))
         true_values = [_truncate_negative(float(t1)), _truncate_negative(float(t2))]
 
-    return values, true_values
+    return values, true_values, std_values
 
 
 def _truncate_negative(value: float) -> float:
@@ -290,6 +381,32 @@ def _truncate_negative(value: float) -> float:
     reported std for measures whose true value sits close to zero.
     """
     return max(0.0, value)
+
+
+def _std_values(acc: dict, n: int) -> list[float]:
+    """Sample standard deviation across the DP repetitions, per criteria set.
+
+    This is the spread of a *single* epsilon-DP release, not of the mean that is plotted: the
+    repetitions are a Monte-Carlo characterisation of the mechanism, so the error bar should
+    describe how far one release lands from the truth and stay put as repetitions are added. A
+    confidence interval of the mean would instead shrink like 1/sqrt(n) and read, misleadingly,
+    as the measure being less perturbed by DP the longer the demo is left running.
+
+    Used for the models only. Their noise enters during training -- diffprivlib for the random
+    forest, DP-SGD for the network -- so the spread of the resulting disparity has no closed
+    form and has to be measured. The measures all perturb a deterministic value with one Laplace
+    draw, so they use the exact std from `_laplace_std` instead and need no repetitions for it.
+
+    Needs n >= 2 (one release carries no empirical spread).
+
+    `acc` is a running accumulator holding "sum" and "sumsq" of the raw (untruncated) per-run
+    values for [criteria set 1, criteria set 2].
+    """
+    out: list[float] = []
+    for k in (0, 1):
+        var_k = max(0.0, (acc["sumsq"][k] - acc["sum"][k] * acc["sum"][k] / n) / (n - 1))
+        out.append(float(var_k ** 0.5))
+    return out
 
 
 def _laplace_noisy_nonnegative(value: float, epsilon: float) -> float:
@@ -420,8 +537,10 @@ def run(req: RunRequest, request: Request):
             ]
 
             # Build measure entries in request order. Each measure is repeated `iterations`
-            # times; noisy values are averaged and streamed after each iteration (like repair),
-            # and the standard deviation across runs is reported from the second iteration on.
+            # times and the noisy values are averaged, streamed after each iteration (like
+            # repair). The error bar is the exact std of a single DP release, taken from the
+            # measure's sensitivity rather than estimated across runs, so it is reported from
+            # the first iteration on.
             all_results = []
             m_acc = []  # per-measure accumulators: running sum/sumsq for [set1, set2] + true values
             _titles = {
@@ -434,27 +553,31 @@ def run(req: RunRequest, request: Request):
                 all_results.append({
                     "measureKey": m.key,
                     "title": _titles.get(m.key, m.key),
+                    # The budget this result was actually computed at. Reported so the UI can
+                    # anchor the error-vs-budget curve to the run rather than to the epsilon
+                    # input, which the user may edit after running without recomputing.
+                    "epsilon": float(m.epsilon),
                     "main": {
                         "categories": ["Criteria set 1", "Criteria set 2"],
                         "values": [0.0, 0.0],
                         "trueValues": None,
                         "stdValues": None,
+                        "measuredError": None,
                     },
                 })
-                m_acc.append({"sum": [0.0, 0.0], "sumsq": [0.0, 0.0], "n": 0, "true": None})
+                m_acc.append({
+                    "sum": [0.0, 0.0], "sumsq": [0.0, 0.0], "n": 0, "true": None,
+                    # Running |release - truth| across repetitions, for the measured point on
+                    # the error-vs-budget curve. Stays empty unless compare_to_truth is set.
+                    "errsum": [0.0, 0.0], "errn": [0, 0],
+                    "errmin": [None, None], "errmax": [None, None],
+                })
 
             if req.measures:
                 # Initial yield so the UI shows placeholder entries immediately.
                 yield json.dumps({"measures": all_results.copy(), "models": [], "notes": notes}) + "\n"
 
                 m_iters = [max(1, int(m.iterations or 5)) for m in req.measures]
-
-                def _std_vals(a, n):
-                    out = []
-                    for kk in (0, 1):
-                        var_kk = max(0.0, (a["sumsq"][kk] - a["sum"][kk] * a["sum"][kk] / n) / (n - 1))
-                        out.append(float(var_kk ** 0.5))
-                    return out
 
                 # A step-generator per measure. Advancing it by one step does a unit of work and
                 # mutates the measure's entry in all_results: a full iteration for non-repair
@@ -468,23 +591,24 @@ def run(req: RunRequest, request: Request):
                     entry = all_results[idx]
                     for it in range(m_iters[idx]):
                         want_true = req.compare_to_truth and (a["true"] is None)
-                        values, true_values = _compute_measure_once(m.key, m, df, crit1, crit2, want_true)
+                        values, true_values, std_values = _compute_measure_once(m.key, m, df, crit1, crit2, want_true)
                         for kk in (0, 1):
                             a["sum"][kk] += values[kk]
                             a["sumsq"][kk] += values[kk] ** 2
                         a["n"] += 1
                         if want_true and true_values is not None:
                             a["true"] = true_values
+                        _accumulate_error(a, values)
                         n = a["n"]
                         # Raw (possibly negative) draws are averaged; only the reported mean is
                         # truncated at zero.
                         entry["main"]["values"] = [_truncate_negative(a["sum"][kk] / n) for kk in (0, 1)]
                         entry["main"]["trueValues"] = a["true"]
-                        # Report the std from the second completed iteration onwards (rather than
-                        # only on the last one) so error bars appear as the run progresses and
-                        # survive an early stop.
-                        if n > 1:
-                            entry["main"]["stdValues"] = _std_vals(a, n)
+                        # The std is known exactly from the measure's own sensitivity analysis,
+                        # so the error bar is right from the first iteration and does not drift
+                        # as further repetitions come in.
+                        entry["main"]["stdValues"] = std_values
+                        entry["main"]["measuredError"] = _measured_error(a)
                         yield
 
                 def _repair_gen(idx):
@@ -492,6 +616,17 @@ def run(req: RunRequest, request: Request):
                     a = m_acc[idx]
                     entry = all_results[idx]
                     algo = ProxyRepairMaxSat(data=df)
+
+                    # The repair measure adds a single Laplace(2*|criteria|/eps) draw to the
+                    # total repair size, so the std of the reported value is known before any
+                    # work happens: set it once, and the error bar is present throughout the
+                    # chunk-by-chunk animation rather than appearing at the end of a run.
+                    # calculate_stream() does not record a sensitivity (two interleaved streams
+                    # share this instance), so pass the value from its own analysis.
+                    entry["main"]["stdValues"] = [
+                        _laplace_std(2 * len(crit1), m.epsilon, len(crit1)),
+                        _laplace_std(2 * len(crit2), m.epsilon, len(crit2)),
+                    ]
 
                     # Provisional display while a run is in progress.
                     #
@@ -568,22 +703,11 @@ def run(req: RunRequest, request: Request):
                                 _truncate_negative(_avg_measure_value(t1_run, len(crit1))),
                                 _truncate_negative(_avg_measure_value(t2_run, len(crit2))),
                             ]
+                        _accumulate_error(a, [fv1, fv2])
                         n = a["n"]
                         entry["main"]["values"] = [_truncate_negative(a["sum"][k] / n) for k in (0, 1)]
                         entry["main"]["trueValues"] = a["true"]
-                        # Repair is slow enough that a demo often only gets through one run, and a
-                        # single sample has no empirical std. It does have a known one: the measure
-                        # adds a single Laplace(2*|criteria|/eps) draw to the total repair size and
-                        # the reported value divides that total by |criteria|, so the std of a
-                        # one-run estimate is sqrt(2) * (2*|criteria|/eps) / |criteria| =
-                        # 2*sqrt(2)/eps, whatever the criteria set. From the second run on, use the
-                        # empirical std across runs instead.
-                        if n > 1:
-                            entry["main"]["stdValues"] = _std_vals(a, n)
-                        else:
-                            eps = float(m.epsilon)
-                            analytic = (2.0 * (2.0 ** 0.5) / eps) if eps > 0 else 0.0
-                            entry["main"]["stdValues"] = [analytic, analytic]
+                        entry["main"]["measuredError"] = _measured_error(a)
                         yield
 
                 step_gens = [
@@ -609,7 +733,8 @@ def run(req: RunRequest, request: Request):
 
             # Calculate models if requested (at the end). Each model's DP verification is
             # repeated `iterations` times; noisy values are averaged and streamed after each
-            # iteration (like repair), and the std across runs is reported on the final message.
+            # iteration (like repair), and the standard deviation across runs is reported from
+            # the second iteration on.
             if req.models:
                 model_titles = {"random_forest": "Random Forest", "neural_network": "Neural Network"}
                 m_iters = {m: max(1, int((req.model_iterations or {}).get(m, 5) or 5)) for m in req.models}
@@ -617,19 +742,16 @@ def run(req: RunRequest, request: Request):
                 # Per model: running sum/sumsq of noisy values for [set1, set2], plus true values.
                 m_acc = {m: {"sum": [0.0, 0.0], "sumsq": [0.0, 0.0], "n": 0, "true": None} for m in req.models}
 
-                def build_models_out(final: bool) -> list:
+                def build_models_out() -> list:
                     out = []
                     for m in req.models:
                         a = m_acc[m]
                         n = a["n"]
                         # Raw per-run values are averaged; only the reported mean is truncated.
                         values = [_truncate_negative(a["sum"][k] / n) if n > 0 else 0.0 for k in (0, 1)]
-                        std_values = None
-                        if final and n > 1:
-                            std_values = []
-                            for k in (0, 1):
-                                var_k = max(0.0, (a["sumsq"][k] - a["sum"][k] * a["sum"][k] / n) / (n - 1))
-                                std_values.append(float(var_k ** 0.5))
+                        # As for the measures, report the std from the second completed
+                        # iteration onwards so it survives an early stop.
+                        std_values = _std_values(a, n) if n > 1 else None
                         out.append({
                             "modelKey": m,
                             "title": model_titles.get(m, m),
@@ -669,7 +791,7 @@ def run(req: RunRequest, request: Request):
                             a["true"] = block["data"]["trueValues"]
                     yield json.dumps({
                         "measures": all_results,
-                        "models": build_models_out(final=(it == max_m_iter - 1)),
+                        "models": build_models_out(),
                         "notes": notes,
                     }) + "\n"
             elif not req.measures:
@@ -754,10 +876,12 @@ def explain(req: ExplainRequest):
             # Best-effort only; fall back to provided tuples.
             pass
 
+    api_key = req.gemini_api_key or os.getenv("GEMINI_API_KEY")
+
     # If we have tuples and an API key (either provided in the request or present
     # in the server environment), use Gemini for intelligent explanation.
     # Hints/explanations should work even when the key is only set via env.
-    if combined_tuples and (req.gemini_api_key or os.getenv("GEMINI_API_KEY")):
+    if combined_tuples and api_key:
         try:
             criterion_desc = req.criterion_description or "fairness criterion"
             crit_payload = {"criteria_set": req.criteria_set, "description": criterion_desc} if req.criteria_set else criterion_desc
@@ -771,7 +895,7 @@ def explain(req: ExplainRequest):
                 # Prefer an explicit key from the request, but fall back to
                 # the server environment (GEMINI_API_KEY) so the frontend never
                 # needs to handle secrets.
-                api_key=(req.gemini_api_key or os.getenv("GEMINI_API_KEY")),
+                api_key=api_key,
                 top_n=100,  # Analyze top 100 unfair tuples
                 unfairness_score=(req.values[0] if req.values else None),
             )
@@ -779,6 +903,28 @@ def explain(req: ExplainRequest):
         except Exception as e:
             # Keep failure messages concise for the UI.
             return {"explanation": f"Gemini analysis failed: {str(e)}"}
+
+    # No tuples: the caller is in private mode, where sending records would break the very
+    # guarantee the demo is about. Explain from the DP release alone -- noisy scores, their
+    # exact noise std, epsilon and the criteria -- so the histogram is still explainable with
+    # nothing about any individual leaving the machine.
+    if api_key and req.all_bars:
+        try:
+            explanation = explain_from_dp_release(
+                measure_title=req.title,
+                clicked_label=(req.labels[0] if req.labels else "this criteria set"),
+                bars=req.all_bars,
+                criteria_set=req.criteria_set,
+                criterion_description=req.criterion_description,
+                epsilon=req.epsilon,
+                row_count=req.row_count,
+                column_count=req.column_count,
+                api_key=api_key,
+            )
+            return {"explanation": explanation}
+        except Exception as e:
+            return {"explanation": f"Gemini analysis failed: {str(e)}"}
+
     
     # Fallback: simple explanation based on highest value
     if not req.values:
@@ -787,11 +933,15 @@ def explain(req: ExplainRequest):
     idx = int(max(range(len(req.values)), key=lambda i: req.values[i]))
     label = req.labels[idx] if idx < len(req.labels) else f"bar {idx+1}"
     val = req.values[idx]
-    explanation = (
-        f"Unfairness for {label} is ≈ {val:.4f}. "
-        "Provide unfair_tuples for a concise pattern-based explanation of which types of tuples contribute most."
+    # Name the actual reason. Without a key this is the only path a click can take, in either
+    # mode, and blaming the tuples sends the reader looking in the wrong place.
+    reason = (
+        "A written explanation needs a Gemini API key: set GEMINI_API_KEY in backend/.env "
+        "(or as an environment variable) and restart the backend."
+        if not api_key else
+        "No release context or example tuples were provided to explain it from."
     )
-    return {"explanation": explanation}
+    return {"explanation": f"Unfairness for {label} is ≈ {val:.4f}. {reason}"}
 
 
 @app.post("/api/query")

@@ -368,10 +368,34 @@ export default function App() {
     // Do NOT require an API key on the frontend.
     // The backend reads GEMINI_API_KEY from backend/.env or the process environment.
 
+    // Differentially private release context: every bar of this chart with the exact std of
+    // its DP noise, the budget it was spent at, and the dataset's dimensions. All of it is
+    // already on screen, so it discloses nothing beyond running the measure -- which is what
+    // makes it safe to send with admin mode off, where it is the whole payload.
+    payload.all_bars = (graphData.categories ?? []).map((cat, i) => ({
+      label: cat,
+      value: graphData.values?.[i] ?? 0,
+      std: graphData.stdValues?.[i] ?? null,
+    }));
+    const epsKey = (
+      title.includes('Repair') ? 'repair_maxsat'
+      : title.includes('Contribution') ? 'tuple_contribution'
+      : title.includes('TVD') ? 'mi_proxy_tvd'
+      : title.includes('Mutual Information') ? 'mutual_information_baseline'
+      : null
+    ) as keyof MeasureConfigState['epsilon'] | null;
+    const eps = epsKey ? Number(measures.epsilon[epsKey]) : NaN;
+    if (Number.isFinite(eps)) payload.epsilon = eps;
+    if (dataset) {
+      payload.row_count = dataset.rowCount;
+      payload.column_count = dataset.columns.length;
+    }
 
-    // Always include example tuples when available so the backend can generate
-    // a Gemini-powered explanation using its own GEMINI_API_KEY.
-    if (dataset?.previewRows && dataset.previewRows.length > 0) {
+    // Example tuples are exact records, not a DP release: sending them is only defensible in
+    // admin mode, which already puts non-private ground truth on screen. With admin mode off
+    // the backend falls back to explaining from payload.all_bars above, so the histogram stays
+    // explainable without any record leaving the browser.
+    if (compareToTruth && dataset?.previewRows && dataset.previewRows.length > 0) {
       const unfairTuples: Record<string, any>[] = [];
       for (let i = 0; i < Math.min(dataset.previewRows.length, 500); i++) {
         const row: Record<string, any> = {};

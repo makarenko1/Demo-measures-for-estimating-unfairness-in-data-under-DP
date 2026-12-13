@@ -74,7 +74,8 @@ Views histograms and can click for explanations
       "main": {
         "categories": ["Criteria set 1", "Criteria set 2"],
         "values": [0.234, 0.456],
-        "trueValues": [0.200, 0.400]
+        "trueValues": [0.200, 0.400],
+        "stdValues": [0.012, 0.031]
       }
     }
   ],
@@ -136,6 +137,12 @@ Format: `"a" independent of "b", given "c"`
 - **Epsilon (ε)**: Controls privacy-utility tradeoff. Lower ε = more privacy, less accuracy
 - Laplace noise is added to results based on ε
 - Higher ε values are less private but more accurate
+- Each measure/model is computed over several repetitions; the reported score is their mean and
+  `stdValues` carries the std of a single ε-DP release, drawn as an error bar
+- For the **measures** that std is exact, derived from the measure's own L1 sensitivity
+  (`√2 · sensitivity / (ε · |criteria|)`), so it is correct from the first iteration
+- For the **models** the noise enters during training (diffprivlib / DP-SGD), so there is no
+  closed form and the std is estimated across repetitions - at least two are needed
 
 ### Three Unfairness Measures
 
@@ -154,6 +161,46 @@ Format: `"a" independent of "b", given "c"`
    - Ranks tuples by their contribution to unfairness
    - Parameterizable by k (number of top tuples to consider)
    - Identifies problematic data records
+
+### Error vs Budget panel
+
+A third tab beside *Machine Learning Models* and *Aggregate Queries*, plotting expected error
+against ε on log-log axes with ε on a slider. It is the interactive counterpart of the paper's
+`run_experiment_3` (relative L1 error vs ε).
+
+Nothing is re-measured when the slider moves. Each measure perturbs a deterministic value with
+one Laplace(b) draw and `E|Laplace(b)| = b`, so the expected error of a release is `C/ε` with
+`C = b(ε₀)·ε₀` — a constant the UI derives from the noise std already reported with each score.
+Every curve is therefore a straight line of slope −1, drawn with no extra DP release.
+
+That is a correctness property, not an optimisation: re-running the measure at each slider
+position would spend ε per step and compose, so a single drag would leak far more than any
+release the demo makes. The shaded band is the 10th–90th percentile of `|Laplace(b)|`
+(`b·ln(1/(1−p))`), which unlike the paper's min-max envelope does not widen with the number of
+repetitions. Admin mode divides by the non-private value to show relative error; without it the
+panel shows absolute error, which needs no denominator.
+
+Hollow markers are the measured runs, at the budget each measure actually ran at (reported per
+result as `epsilon`, since the ε input can be edited without re-running). `measuredError` carries
+the mean of `|release − truth|` over the repetitions, plus the observed min/max — deliberately the
+mean of the *errors* of individual releases, not the error of their mean, which would sit a factor
+of √runs below the curve it is being compared against. Admin mode only; it needs the truth.
+
+### Explanations (Gemini)
+
+Clicking a measure histogram asks `/api/explain` for a written explanation. Which data the
+backend may use depends on the mode, because one of the two paths sends actual records:
+
+| | Admin mode | Private mode |
+|---|---|---|
+| Sent to the LLM | Example rows + the DP release | **Only** the DP release: noisy scores, their exact noise std, ε, criteria column names, dataset dimensions |
+| Backend function | `analyze_unfair_tuples()` | `explain_from_dp_release()` |
+| Can say | Which *kinds* of records drive the unfairness | What the score means, which criteria set is worse, and whether the gap exceeds the privacy noise |
+
+Private-mode explanations are appended with a footer stating that no records were sent, so the
+two are always distinguishable. Requires `GEMINI_API_KEY` in `backend/.env` (gitignored) or the
+environment; without it both paths fall back to a plain numeric summary. Model: `gemini-2.5-flash`,
+overridable with `GEMINI_EXPLAIN_MODEL`. The integration calls the REST API directly - no SDK.
 
 ### Admin Mode
 When enabled:

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Plus, Upload, HelpCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import Tooltip from './Tooltip';
 import InteractiveGraph, { BarGraphData, NOISY_HATCH } from './InteractiveGraph';
+import ErrorBudgetPanel from './ErrorBudgetPanel';
 import { apiQuery } from '../api';
 
 export type UploadedDataset = {
@@ -414,13 +415,13 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [collapseMeasures, setCollapseMeasures] = useState(false);
   const [collapseModels, setCollapseModels] = useState(false);
   const [collapseQueries, setCollapseQueries] = useState(false);
-  const [modelsTab, setModelsTab] = useState<'ml_models' | 'aggregate_queries'>('ml_models');
+  const [modelsTab, setModelsTab] = useState<'ml_models' | 'aggregate_queries' | 'error_budget'>('ml_models');
   const tabBarRef = useRef<HTMLDivElement | null>(null);
   const pendingTabTopRef = useRef<number | null>(null);
 
   // Switch tabs while keeping the tab bar at the same viewport position, so the
   // screen doesn't jump when the (shorter/taller) other tab is rendered.
-  const switchModelsTab = (tab: 'ml_models' | 'aggregate_queries') => {
+  const switchModelsTab = (tab: 'ml_models' | 'aggregate_queries' | 'error_budget') => {
     if (tab === modelsTab) return;
     if (tabBarRef.current) {
       pendingTabTopRef.current = tabBarRef.current.getBoundingClientRect().top;
@@ -1141,7 +1142,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   title={m.title}
                   data={m.main}
                   showGroundTruth={compareToTruth}
-                  onRequestExplanation={compareToTruth ? onRequestExplanation : undefined}
+                  onRequestExplanation={onRequestExplanation}
                   interactive={m.measureKey === "repair_maxsat" && !dataset?.file.name.toLowerCase().includes("healthcare")}
                   suppressLegend={true}
                   compactLabels={m.measureKey === "repair_maxsat"}
@@ -1199,6 +1200,19 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             onClick={() => switchModelsTab('aggregate_queries')}
           >
             Aggregate Queries
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={modelsTab === 'error_budget'}
+            className={`flex-1 basis-0 text-center px-4 py-2 text-3xl font-extrabold rounded-t-xl transition-colors ${
+              modelsTab === 'error_budget'
+                ? 'text-white bg-white/10 border-b-2 border-white'
+                : 'text-white/50 hover:text-white/80'
+            }`}
+            onClick={() => switchModelsTab('error_budget')}
+          >
+            Error vs Budget
           </button>
         </div>
 
@@ -1334,6 +1348,19 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           </div>
         </div>
         )}
+        </div>
+
+        {/* Error vs Budget tab */}
+        <div
+          className={`col-start-1 row-start-1 ${modelsTab === 'error_budget' ? '' : 'invisible pointer-events-none'}`}
+          aria-hidden={modelsTab !== 'error_budget'}
+        >
+          <ErrorBudgetPanel
+            results={results}
+            measures={measures}
+            compareToTruth={compareToTruth}
+            isLight={isLight}
+          />
         </div>
         </div>
       </div>

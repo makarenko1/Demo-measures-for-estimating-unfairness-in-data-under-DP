@@ -66,6 +66,10 @@ class ProxyRepairMaxSat:
             self.dataset = pd.read_csv(datapath)
         else:
             self.dataset = data
+        # L1 sensitivity used for the Laplace mechanism (set by calculate() when epsilon is
+        # given). calculate_stream() deliberately does not set it: a caller may interleave two
+        # streams over one instance, and a shared attribute would report whichever ran last.
+        self.last_sensitivity = None
 
     def calculate(
         self,
@@ -174,6 +178,7 @@ class ProxyRepairMaxSat:
 
         if epsilon is not None:
             sensitivity = 2 * len(fairness_criteria)
+            self.last_sensitivity = sensitivity
             total_repair = total_repair + np.random.laplace(
                 loc=0, scale=sensitivity / epsilon
             )
