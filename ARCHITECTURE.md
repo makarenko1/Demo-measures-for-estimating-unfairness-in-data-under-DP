@@ -162,7 +162,7 @@ Format: `"a" independent of "b", given "c"`
    - Parameterizable by k (number of top tuples to consider)
    - Identifies problematic data records
 
-### Error vs Budget panel
+### Privacy-Accuracy Tradeoff panel
 
 A third tab beside *Machine Learning Models* and *Aggregate Queries*, plotting expected error
 against ε on log-log axes with ε on a slider. It is the interactive counterpart of the paper's

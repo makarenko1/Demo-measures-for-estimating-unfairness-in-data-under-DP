@@ -1,5 +1,5 @@
 /**
- * ErrorBudgetPanel.tsx - Error as a function of the privacy budget
+ * PrivacyAccuracyPanel.tsx - The privacy-accuracy tradeoff: error as a function of budget
  *
  * Interactive counterpart to the paper's `run_experiment_3` (relative L1 error vs epsilon).
  *
@@ -126,7 +126,7 @@ function runEpsilon(m: any, measures: MeasureConfigState): number {
   return Number(measures.epsilon?.[m?.measureKey as MeasureKey]);
 }
 
-export default function ErrorBudgetPanel({
+export default function PrivacyAccuracyPanel({
   results,
   measures,
   compareToTruth,

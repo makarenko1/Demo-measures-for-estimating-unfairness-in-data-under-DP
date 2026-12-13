@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Plus, Upload, HelpCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import Tooltip from './Tooltip';
 import InteractiveGraph, { BarGraphData, NOISY_HATCH } from './InteractiveGraph';
-import ErrorBudgetPanel from './ErrorBudgetPanel';
+import PrivacyAccuracyPanel from './PrivacyAccuracyPanel';
 import { apiQuery } from '../api';
 
 export type UploadedDataset = {
@@ -415,13 +415,13 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [collapseMeasures, setCollapseMeasures] = useState(false);
   const [collapseModels, setCollapseModels] = useState(false);
   const [collapseQueries, setCollapseQueries] = useState(false);
-  const [modelsTab, setModelsTab] = useState<'ml_models' | 'aggregate_queries' | 'error_budget'>('ml_models');
+  const [modelsTab, setModelsTab] = useState<'ml_models' | 'aggregate_queries' | 'privacy_accuracy'>('ml_models');
   const tabBarRef = useRef<HTMLDivElement | null>(null);
   const pendingTabTopRef = useRef<number | null>(null);
 
   // Switch tabs while keeping the tab bar at the same viewport position, so the
   // screen doesn't jump when the (shorter/taller) other tab is rendered.
-  const switchModelsTab = (tab: 'ml_models' | 'aggregate_queries' | 'error_budget') => {
+  const switchModelsTab = (tab: 'ml_models' | 'aggregate_queries' | 'privacy_accuracy') => {
     if (tab === modelsTab) return;
     if (tabBarRef.current) {
       pendingTabTopRef.current = tabBarRef.current.getBoundingClientRect().top;
@@ -1204,15 +1204,15 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           <button
             type="button"
             role="tab"
-            aria-selected={modelsTab === 'error_budget'}
+            aria-selected={modelsTab === 'privacy_accuracy'}
             className={`flex-1 basis-0 text-center px-4 py-2 text-3xl font-extrabold rounded-t-xl transition-colors ${
-              modelsTab === 'error_budget'
+              modelsTab === 'privacy_accuracy'
                 ? 'text-white bg-white/10 border-b-2 border-white'
                 : 'text-white/50 hover:text-white/80'
             }`}
-            onClick={() => switchModelsTab('error_budget')}
+            onClick={() => switchModelsTab('privacy_accuracy')}
           >
-            Error vs Budget
+            Privacy-Accuracy Tradeoff
           </button>
         </div>
 
@@ -1350,12 +1350,12 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         )}
         </div>
 
-        {/* Error vs Budget tab */}
+        {/* Privacy-Accuracy Tradeoff tab */}
         <div
-          className={`col-start-1 row-start-1 ${modelsTab === 'error_budget' ? '' : 'invisible pointer-events-none'}`}
-          aria-hidden={modelsTab !== 'error_budget'}
+          className={`col-start-1 row-start-1 ${modelsTab === 'privacy_accuracy' ? '' : 'invisible pointer-events-none'}`}
+          aria-hidden={modelsTab !== 'privacy_accuracy'}
         >
-          <ErrorBudgetPanel
+          <PrivacyAccuracyPanel
             results={results}
             measures={measures}
             compareToTruth={compareToTruth}

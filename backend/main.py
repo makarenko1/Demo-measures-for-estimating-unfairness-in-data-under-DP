@@ -79,7 +79,7 @@ class MeasureRequest(BaseModel):
     tuple_k: Optional[int] = None           # For tuple contribution: top-k tuples to consider
     # Number of DP repetitions to average over. The histogram's error bar does not come from
     # these -- a measure's noise std is known exactly from its sensitivity -- but the measured
-    # point on the error-vs-budget curve does, and averages over this many releases. Defaults to 5.
+    # point on the privacy-accuracy tradeoff curve does, and averages over this many releases. Defaults to 5.
     iterations: int = Field(5, ge=1)
 
 
@@ -554,7 +554,7 @@ def run(req: RunRequest, request: Request):
                     "measureKey": m.key,
                     "title": _titles.get(m.key, m.key),
                     # The budget this result was actually computed at. Reported so the UI can
-                    # anchor the error-vs-budget curve to the run rather than to the epsilon
+                    # anchor the privacy-accuracy tradeoff curve to the run rather than to the epsilon
                     # input, which the user may edit after running without recomputing.
                     "epsilon": float(m.epsilon),
                     "main": {
@@ -568,7 +568,7 @@ def run(req: RunRequest, request: Request):
                 m_acc.append({
                     "sum": [0.0, 0.0], "sumsq": [0.0, 0.0], "n": 0, "true": None,
                     # Running |release - truth| across repetitions, for the measured point on
-                    # the error-vs-budget curve. Stays empty unless compare_to_truth is set.
+                    # the privacy-accuracy tradeoff curve. Stays empty unless compare_to_truth is set.
                     "errsum": [0.0, 0.0], "errn": [0, 0],
                     "errmin": [None, None], "errmax": [None, None],
                 })
