@@ -134,7 +134,7 @@ A fairness criterion is defined by 2-3 columns:
 Format: `"a" independent of "b", given "c"`
 
 ### Differential Privacy (DP)
-- **Epsilon (ε)**: Controls privacy-utility tradeoff. Lower ε = more privacy, less accuracy
+- **Epsilon (ε)**: Controls privacy-utility trade-off. Lower ε = more privacy, less accuracy
 - Laplace noise is added to results based on ε
 - Higher ε values are less private but more accurate
 - Each measure/model is computed over several repetitions; the reported score is their mean and
@@ -162,7 +162,7 @@ Format: `"a" independent of "b", given "c"`
    - Parameterizable by k (number of top tuples to consider)
    - Identifies problematic data records
 
-### Privacy-Accuracy Tradeoff panel
+### Privacy-Accuracy Trade-off panel
 
 A third tab beside *Machine Learning Models* and *Aggregate Queries*, plotting expected error
 against ε on log-log axes with ε on a slider. It is the interactive counterpart of the paper's
@@ -194,8 +194,19 @@ backend may use depends on the mode, because one of the two paths sends actual r
 | | Admin mode | Private mode |
 |---|---|---|
 | Sent to the LLM | Example rows + the DP release | **Only** the DP release: noisy scores, their exact noise std, ε, criteria column names, dataset dimensions |
-| Backend function | `analyze_unfair_tuples()` | `explain_from_dp_release()` |
-| Can say | Which *kinds* of records drive the unfairness | What the score means, which criteria set is worse, and whether the gap exceeds the privacy noise |
+| Backend function | `analyze_unfair_tuples(release=...)` | `explain_from_dp_release()` |
+| Answers | Both parts: what the scores say, *then* which kinds of records drive it | What the score means, which criteria set is worse, and whether the gap exceeds the privacy noise |
+
+Admin mode **adds** the release reading to the tuple analysis rather than replacing it, in one
+call: the release block is ~750 characters against a tuple list of ~24,000, so it grows the
+prompt about 3% and the median response time from ~1.0s to ~1.3s. The reply comes back under two
+headings, *What the scores say* and *What drives it*.
+
+One branch needs care. When the local clustering heuristic finds no dominant group it used to
+return a fixed sentence with no LLM call at all, which would have silently dropped the release
+half. It now routes through `explain_from_dp_release(records_examined=True)` and appends that
+sentence — the flag matters because the default prompt tells the reader records are unavailable,
+which is false there: they were examined locally and simply had no pattern.
 
 Private-mode explanations are appended with a footer stating that no records were sent, so the
 two are always distinguishable. Requires `GEMINI_API_KEY` in `backend/.env` (gitignored) or the

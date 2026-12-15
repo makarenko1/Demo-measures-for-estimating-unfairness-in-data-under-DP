@@ -105,6 +105,7 @@ def explain_from_dp_release(
     row_count: Optional[int] = None,
     column_count: Optional[int] = None,
     api_key: Optional[str] = None,
+    records_examined: bool = False,
 ) -> str:
     """Explain an unfairness score using only differentially private outputs.
 
@@ -122,6 +123,10 @@ def explain_from_dp_release(
     than estimated.
 
     `bars` is [{"label": str, "value": float, "std": float | None}, ...] for the whole chart.
+
+    `records_examined` is set by the one admin-mode caller that lands here: when the clustering
+    heuristic finds nothing worth describing, the records were checked (locally, never sent) and
+    simply had no dominant group. Telling the reader they are unavailable would be false there.
     """
     key = _get_gemini_key(api_key)
     if not key:
@@ -130,6 +135,30 @@ def explain_from_dp_release(
             "Set GEMINI_API_KEY in backend/.env (or as an environment variable) and restart the backend."
         )
 
+    bars_text, context_text = _release_block(bars, epsilon, row_count, column_count)
+
+    prompt = _release_prompt(measure_title, clicked_label, criteria_set, criterion_description,
+                             bars_text, context_text, records_examined)
+
+    system_prompt = (
+        "You explain differentially private fairness measurements in simple English. "
+        "Use short sentences. Avoid jargon. Output one paragraph. "
+        "Never invent data you were not given, and never describe individual records. "
+        "Be explicit when the privacy noise is too large to draw a conclusion."
+    )
+
+    model = os.getenv("GEMINI_EXPLAIN_MODEL", "gemini-2.5-flash")
+    text = _gemini_generate_text(api_key=key, model=model, system_prompt=system_prompt, user_prompt=prompt)
+    if text.startswith("Error communicating with Gemini"):
+        return text
+    return text.rstrip() + _DP_ONLY_FOOTER
+
+
+def _release_block(bars, epsilon, row_count, column_count) -> tuple:
+    """Render the DP release as (scores block, dataset context), shared by both prompts.
+
+    Only a few hundred characters, which is why the tuple path can carry it at no real cost.
+    """
     lines: list[str] = []
     for bar in bars or []:
         if not isinstance(bar, dict):
@@ -164,8 +193,13 @@ def explain_from_dp_release(
     if column_count is not None:
         context.append(f"{column_count} columns")
     context_text = "; ".join(context) if context else "(not provided)"
+    return bars_text, context_text
 
-    prompt = (
+
+def _release_prompt(measure_title, clicked_label, criteria_set, criterion_description,
+                    bars_text, context_text, records_examined: bool = False) -> str:
+    """Prompt for the release-only explanation (no records in the prompt)."""
+    return (
         "You are a data scientist reading the output of a differentially private unfairness "
         "measure. You have NO access to the underlying records: everything below is a privatised "
         "release, and you must not invent record-level detail or name groups you were not given.\n\n"
@@ -179,23 +213,15 @@ def explain_from_dp_release(
         "for the criteria the user asked about; (2) compares the criteria sets and says which "
         "shows more unfairness; (3) judges whether the difference between them is larger than "
         "the privacy noise, using the standard deviations given -- a gap of a few std is real, a "
-        "gap within one std could be noise alone; and (4) states plainly that identifying which "
-        "records drive the unfairness is not possible from private output alone. Reference the "
-        "attribute names from the criteria. Do not speculate about specific groups or values."
+        "gap within one std could be noise alone; and (4) "
+        + ("notes that the contributing records were examined and no group of them stands out "
+           "as a dominant source -- do NOT say the records are unavailable. "
+           if records_examined else
+           "states plainly that identifying which records drive the unfairness is not possible "
+           "from private output alone. ")
+        + "Reference the attribute names from the criteria. Do not speculate about specific "
+        "groups or values."
     )
-
-    system_prompt = (
-        "You explain differentially private fairness measurements in simple English. "
-        "Use short sentences. Avoid jargon. Output one paragraph. "
-        "Never invent data you were not given, and never describe individual records. "
-        "Be explicit when the privacy noise is too large to draw a conclusion."
-    )
-
-    model = os.getenv("GEMINI_EXPLAIN_MODEL", "gemini-2.5-flash")
-    text = _gemini_generate_text(api_key=key, model=model, system_prompt=system_prompt, user_prompt=prompt)
-    if text.startswith("Error communicating with Gemini"):
-        return text
-    return text.rstrip() + _DP_ONLY_FOOTER
 
 
 def analyze_unfair_tuples(
@@ -205,6 +231,7 @@ def analyze_unfair_tuples(
     api_key: Optional[str] = None,
     top_n: int = 100,
     unfairness_score: Optional[float] = None,
+    release: Optional[dict] = None,
 ) -> str:
     """
     Use Gemini to analyze unfair tuples and find patterns.
@@ -216,9 +243,15 @@ def analyze_unfair_tuples(
         api_key: Gemini API key (or None to use GEMINI_API_KEY env var)
         top_n: Number of tuples to analyze
         unfairness_score: Optional scalar unfairness score for heuristic short-circuit
+        release: Optional DP release context (bars/epsilon/row_count/column_count/...). When
+            given, the answer leads with an interpretation of the released scores and then
+            describes the tuple patterns, rather than the patterns alone. It is carried in the
+            same call: the release block is a few hundred characters against a tuple list of
+            tens of thousands, so it costs nothing measurable in prompt size or latency.
 
     Returns:
-        One-paragraph explanation of patterns found in unfair tuples
+        Explanation of the released scores (when `release` is given) and of the patterns found
+        in the unfair tuples.
     """
     analyzed_tuples = list(tuples) if tuples else []
 
@@ -242,9 +275,18 @@ def analyze_unfair_tuples(
     low_thresh = float(os.getenv("GEMINI_LOW_UNFAIRNESS_THRESHOLD", "0.05"))
     score = float(unfairness_score) if unfairness_score is not None else None
     if score is not None and score < low_thresh and max_prop < 0.30:
-        return (
+        no_clustering = (
             f"Unfairness is low (score ≈ {score:.4f}) and there is no meaningful clustering among the most contributing tuples; "
             "no single group of tuples stands out as a dominant source of unfairness."
+        )
+        if not release:
+            return no_clustering
+        # There are no patterns worth a prompt, but the released scores still deserve reading.
+        return (
+            explain_from_dp_release(**{**release, "api_key": api_key, "records_examined": True})
+            .replace(_DP_ONLY_FOOTER, "").rstrip()
+            + "\n\n"
+            + no_clustering
         )
 
     key = _get_gemini_key(api_key)
@@ -354,7 +396,35 @@ def analyze_unfair_tuples(
 
     tuples_text = "\n".join(tuple_lines) if tuple_lines else "(no tuples provided)"
 
-    prompt = (
+    # With a release context the answer covers two things, so say so up front and give the
+    # scores their own labelled section. Without one the prompt is exactly as it was.
+    release_section = ""
+    answer_shape = ""
+    if release:
+        bars_text, context_text = _release_block(
+            release.get("bars"), release.get("epsilon"),
+            release.get("row_count"), release.get("column_count"),
+        )
+        release_section = (
+            "\n\nFirst, the differentially private measurement itself. "
+            f"Dataset context: {context_text}. "
+            "Released scores (Laplace noise, so the std below is exact, not estimated):\n"
+            f"{bars_text}\n"
+        )
+        answer_shape = (
+            "Structure the answer in two short parts, each under its own heading. "
+            "Part 1, 'What the scores say': what the measure's score means here, which criteria "
+            "set shows more unfairness, and whether the gap between them is larger than the "
+            "privacy noise -- use the standard deviations given, a gap of a few std is real "
+            "while a gap within one std could be noise alone. "
+            "Part 2, 'What drives it': the tuple patterns described below. "
+        )
+
+    # Assembled from named parts rather than one long implicit concatenation: a conditional
+    # placed inside such a concatenation binds looser than the string joins around it and
+    # silently splits the whole prompt into two branches, dropping the data block from one of
+    # them. Without a release context these parts rejoin into exactly the original prompt.
+    intro = (
         "Imagine you are a data scientist trying to distinguish unfairness patterns in the data. "
         "Some measure calculated how unfair are the tuples in a dataset according to some set of (un)fairness criteria, "
         "such that every one of them is of the form: <column 1> independent of <column 2>, given <column 3>. "
@@ -363,18 +433,26 @@ def analyze_unfair_tuples(
         "If there isn't a score, you can assume that all tuples are equally likely to be unfair. "
         "Your task is to try to understand why the measure flagged these tuples in the dataset: explain unfairness in the dataset "
         "by analyzing ALL available attributes (not just the fairness criteria columns) to find patterns and clustering. "
-        "Write a short but detailed paragraph on your findings. If there are multiple common traits, display them as an itemized list. "
+    )
+    shape = answer_shape if release else "Write a short but detailed paragraph on your findings. "
+    style = (
+        "If there are multiple common traits, display them as an itemized list. "
         "Reference the names of the attributes when talking about them. Do not reference or quote any specific tuple or row. Only describe aggregated patterns and clusters. "
+    )
+    data_block = (
         f"Following is the fairness criteria set: {_criteria_to_text(criteria_set)}. "
         f"Following is a summary of all attributes in the dataset and their most common values among the flagged tuples:\n{summaries_text}\n"
         f"And following is the list of tuples:\n{tuples_text}"
     )
+    prompt = intro + shape + style + release_section + data_block
 
     system_prompt = (
         "You explain patterns in unfairness in simple English. "
         "Use short sentences. Avoid jargon. "
-        "Output a paragraph, and if listing multiple common traits, use an itemized list. "
-        "Do not list or number individual tuples. Do not guess beyond the given data."
+        + ("Output the two requested parts, each under its own short heading. "
+           if release else
+           "Output a paragraph, and if listing multiple common traits, use an itemized list. ")
+        + "Do not list or number individual tuples. Do not guess beyond the given data."
     )
 
     model = os.getenv("GEMINI_EXPLAIN_MODEL", "gemini-2.5-flash")

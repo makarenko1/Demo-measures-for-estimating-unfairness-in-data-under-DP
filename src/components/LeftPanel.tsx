@@ -1212,7 +1212,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             }`}
             onClick={() => switchModelsTab('privacy_accuracy')}
           >
-            Privacy-Accuracy Tradeoff
+            Privacy-Accuracy Trade-off
           </button>
         </div>
 
@@ -1350,7 +1350,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         )}
         </div>
 
-        {/* Privacy-Accuracy Tradeoff tab */}
+        {/* Privacy-Accuracy Trade-off tab */}
         <div
           className={`col-start-1 row-start-1 ${modelsTab === 'privacy_accuracy' ? '' : 'invisible pointer-events-none'}`}
           aria-hidden={modelsTab !== 'privacy_accuracy'}

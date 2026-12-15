@@ -79,7 +79,7 @@ class MeasureRequest(BaseModel):
     tuple_k: Optional[int] = None           # For tuple contribution: top-k tuples to consider
     # Number of DP repetitions to average over. The histogram's error bar does not come from
     # these -- a measure's noise std is known exactly from its sensitivity -- but the measured
-    # point on the privacy-accuracy tradeoff curve does, and averages over this many releases. Defaults to 5.
+    # point on the privacy-accuracy trade-off curve does, and averages over this many releases. Defaults to 5.
     iterations: int = Field(5, ge=1)
 
 
@@ -554,7 +554,7 @@ def run(req: RunRequest, request: Request):
                     "measureKey": m.key,
                     "title": _titles.get(m.key, m.key),
                     # The budget this result was actually computed at. Reported so the UI can
-                    # anchor the privacy-accuracy tradeoff curve to the run rather than to the epsilon
+                    # anchor the privacy-accuracy trade-off curve to the run rather than to the epsilon
                     # input, which the user may edit after running without recomputing.
                     "epsilon": float(m.epsilon),
                     "main": {
@@ -568,7 +568,7 @@ def run(req: RunRequest, request: Request):
                 m_acc.append({
                     "sum": [0.0, 0.0], "sumsq": [0.0, 0.0], "n": 0, "true": None,
                     # Running |release - truth| across repetitions, for the measured point on
-                    # the privacy-accuracy tradeoff curve. Stays empty unless compare_to_truth is set.
+                    # the privacy-accuracy trade-off curve. Stays empty unless compare_to_truth is set.
                     "errsum": [0.0, 0.0], "errn": [0, 0],
                     "errmin": [None, None], "errmax": [None, None],
                 })
@@ -878,6 +878,20 @@ def explain(req: ExplainRequest):
 
     api_key = req.gemini_api_key or os.getenv("GEMINI_API_KEY")
 
+    # The DP release context. In private mode it is the entire prompt; in admin mode it rides
+    # along with the tuples so the answer covers both the released scores and the record
+    # patterns, instead of the patterns replacing the scores.
+    release = {
+        "measure_title": req.title,
+        "clicked_label": (req.labels[0] if req.labels else "this criteria set"),
+        "bars": req.all_bars,
+        "criteria_set": req.criteria_set,
+        "criterion_description": req.criterion_description,
+        "epsilon": req.epsilon,
+        "row_count": req.row_count,
+        "column_count": req.column_count,
+    } if req.all_bars else None
+
     # If we have tuples and an API key (either provided in the request or present
     # in the server environment), use Gemini for intelligent explanation.
     # Hints/explanations should work even when the key is only set via env.
@@ -898,6 +912,7 @@ def explain(req: ExplainRequest):
                 api_key=api_key,
                 top_n=100,  # Analyze top 100 unfair tuples
                 unfairness_score=(req.values[0] if req.values else None),
+                release=release,
             )
             return {"explanation": explanation}
         except Exception as e:
@@ -908,19 +923,9 @@ def explain(req: ExplainRequest):
     # guarantee the demo is about. Explain from the DP release alone -- noisy scores, their
     # exact noise std, epsilon and the criteria -- so the histogram is still explainable with
     # nothing about any individual leaving the machine.
-    if api_key and req.all_bars:
+    if api_key and release:
         try:
-            explanation = explain_from_dp_release(
-                measure_title=req.title,
-                clicked_label=(req.labels[0] if req.labels else "this criteria set"),
-                bars=req.all_bars,
-                criteria_set=req.criteria_set,
-                criterion_description=req.criterion_description,
-                epsilon=req.epsilon,
-                row_count=req.row_count,
-                column_count=req.column_count,
-                api_key=api_key,
-            )
+            explanation = explain_from_dp_release(**release, api_key=api_key)
             return {"explanation": explanation}
         except Exception as e:
             return {"explanation": f"Gemini analysis failed: {str(e)}"}

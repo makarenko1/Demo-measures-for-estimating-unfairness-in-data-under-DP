@@ -1,5 +1,5 @@
 /**
- * PrivacyAccuracyPanel.tsx - The privacy-accuracy tradeoff: error as a function of budget
+ * PrivacyAccuracyPanel.tsx - The privacy-accuracy trade-off: error as a function of budget
  *
  * Interactive counterpart to the paper's `run_experiment_3` (relative L1 error vs epsilon).
  *

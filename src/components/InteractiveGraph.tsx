@@ -26,7 +26,7 @@ export interface BarGraphData {
   trueValues?: number[];     // Ground truth values (only in admin mode)
   stdValues?: (number | null)[]; // Std of the DP noise per bar (error bars)
   // Mean |release - truth| over the DP repetitions, with the observed range. Needs the
-  // non-private value, so admin mode only. Consumed by the privacy-accuracy tradeoff panel.
+  // non-private value, so admin mode only. Consumed by the privacy-accuracy trade-off panel.
   measuredError?: { mean: number[]; min: number[]; max: number[]; runs: number } | null;
 }
 
