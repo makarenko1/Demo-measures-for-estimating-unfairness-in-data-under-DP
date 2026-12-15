@@ -1179,7 +1179,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             type="button"
             role="tab"
             aria-selected={modelsTab === 'ml_models'}
-            className={`flex-1 basis-0 text-center px-4 py-2 text-3xl font-extrabold rounded-t-xl transition-colors ${
+            className={`flex-1 basis-0 text-center px-4 py-2 text-2xl font-extrabold rounded-t-xl transition-colors ${
               modelsTab === 'ml_models'
                 ? 'text-white bg-white/10 border-b-2 border-white'
                 : 'text-white/50 hover:text-white/80'
@@ -1192,7 +1192,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             type="button"
             role="tab"
             aria-selected={modelsTab === 'aggregate_queries'}
-            className={`flex-1 basis-0 text-center px-4 py-2 text-3xl font-extrabold rounded-t-xl transition-colors ${
+            className={`flex-1 basis-0 text-center px-4 py-2 text-2xl font-extrabold rounded-t-xl transition-colors ${
               modelsTab === 'aggregate_queries'
                 ? 'text-white bg-white/10 border-b-2 border-white'
                 : 'text-white/50 hover:text-white/80'
@@ -1205,7 +1205,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             type="button"
             role="tab"
             aria-selected={modelsTab === 'privacy_accuracy'}
-            className={`flex-1 basis-0 text-center px-4 py-2 text-3xl font-extrabold rounded-t-xl transition-colors ${
+            className={`flex-1 basis-0 text-center px-4 py-2 text-2xl font-extrabold rounded-t-xl transition-colors ${
               modelsTab === 'privacy_accuracy'
                 ? 'text-white bg-white/10 border-b-2 border-white'
                 : 'text-white/50 hover:text-white/80'
