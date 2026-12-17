@@ -25,9 +25,14 @@ import { ReactNode, useState } from 'react';
 export default function Tooltip({
   label,
   children,
+  wide = false,
 }: {
-  label: string;
+  /** Plain text, or markup -- the measure and model pickers pass a list of
+   *  every option with its description, so one icon explains a whole category. */
+  label: ReactNode;
   children: ReactNode;
+  /** Roomier box, for a tooltip holding more than a sentence or two. */
+  wide?: boolean;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -40,7 +45,13 @@ export default function Tooltip({
       {children}
       {open && (
         <span
-          className="absolute z-50 left-1/2 -translate-x-1/2 top-full mt-2 w-64 rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-lg text-white/90 shadow-glowSm"
+          className={
+            'absolute z-50 top-full mt-2 rounded-xl border border-white/15 ' +
+            'bg-ink-900/95 px-3 py-2 text-lg text-white/90 shadow-glowSm ' +
+            (wide
+              ? 'right-0 w-[min(28rem,calc(100vw-2rem))]'
+              : 'left-1/2 -translate-x-1/2 w-64')
+          }
           role="tooltip"
         >
           <span className="block font-semibold text-white/95 mb-1">Info</span>

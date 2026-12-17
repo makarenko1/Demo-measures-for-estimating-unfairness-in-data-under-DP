@@ -23,6 +23,38 @@ quantify bias under privacy constraints, and provide insights for fair data mana
 ## Code and full Version of the Paper
 The code for the paper and the full version of the paper are located in the following git repository: https://github.com/makarenko1/Measures-for-estimating-unfairness-in-data-under-DP.
 
+## Explanations
+
+Clicking a measure's histogram explains **why one unfairness criteria set scores higher than the
+other**, using an adaptation of DPXPlain ([paper](https://www.vldb.org/pvldb/vol16/p113-tao.pdf),
+[code](https://github.com/yuchaotao/Private-Explanation-System)) in which the two aggregates it
+compares are the two measure scores. It answers two questions, both under differential privacy:
+
+1. **Is the gap real?** A confidence interval for the true gap, derived from the released scores
+   and the known noise scale. This costs no privacy budget — it is post-processing. If the
+   interval contains zero, the ordering on screen may be an artefact of the noise, and the demo
+   says so.
+2. **How big is it?** The rate of the outcome in each group of the compared attributes — e.g.
+   44.6% against 4.5% — released as a differentially private group-by, with the expected noise on
+   each figure printed beside it so the two can be weighed against each other.
+3. **What drives it?** The top-k attribute values whose removal would most shrink the gap, each
+   with a confidence interval for its influence, selected and released under the privacy budget
+   set in *Configuration*. The order among them is provisional: no ranking is released.
+
+No record leaves your machine. The explanation itself — the confidence interval, the predicates
+and their influences — is computed locally under differential privacy. The paragraph at the top of
+the dialog is then written from that finished release by Gemini, on every explanation rather than
+on request: what it is sent is the released table and nothing else, so it spends no further budget
+and discloses no row. It needs `GEMINI_API_KEY` in `backend/.env` or in the environment; without
+one, or if the call fails, the dialog falls back to the locally computed explanation on its own.
+
+> Explanations re-evaluate the selected measure once per candidate predicate. This is near-instant
+> for the mutual-information, TVD and contribution measures. **Repair-based Unfairness solves a
+> MaxSAT problem on every evaluation and can take hours on a large dataset** — the dialog shows
+> progress and a time estimate, and closing it cancels the work.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the adaptation differs from the paper.
+
 ## How to run the demo
 To run the demo, first install node.js and npm. After this, run the following commands in the terminal:
 ```bash

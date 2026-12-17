@@ -28,6 +28,7 @@ import io
 import json
 import asyncio
 import threading
+import time
 import traceback
 from typing import Literal, Optional, Callable, Any
 
@@ -45,7 +46,8 @@ from .measures.mutual_information import MutualInformation
 from .measures.proxy_repair_maxsat import ProxyRepairMaxSat
 from .measures.tuple_contribution import TupleContribution
 from .model_verification import verify_models_for_criteria_sets
-from .gemini_integration import analyze_unfair_tuples, explain_from_dp_release
+from .gemini_integration import write_explanation
+from . import dpxplain
 
 # Load environment variables (e.g., GEMINI_API_KEY) from backend/.env reliably,
 # regardless of where the server is started from.
@@ -100,38 +102,43 @@ class RunRequest(BaseModel):
 
 
 class ExplainRequest(BaseModel):
-    """
-    Request for explanation of unfairness patterns
-    
-    Can include actual problematic tuples for Gemini analysis,
-    or just summary statistics for a simpler explanation
-    """
-    title: str
-    labels: list[str]
-    values: list[float]
-    truth_values: Optional[list[float]] = None
-    # Optional: tuples that contribute to unfairness (for Gemini analysis)
-    unfair_tuples: Optional[list[dict]] = None
-    # Optional: tuples grouped by fairness criterion (one list per criterion)
-    unfair_tuples_by_criterion: Optional[list[list[dict]]] = None
-    # Optional: Gemini API key for Gemini-powered explanations
-    gemini_api_key: Optional[str] = None
-    # Optional: human-readable description of the fairness criterion
-    criterion_description: Optional[str] = None
-    # Optional: the exact criteria set used for this bar (list of triples)
-    criteria_set: Optional[list[list[str]]] = None
-    # Optional: measure key (e.g., 'repair_maxsat') to adjust tuple sampling rules
-    measure_key: Optional[str] = None
+    """Request for a DPXPlain explanation of the gap between the two criteria sets.
 
-    # --- Differentially private release context -------------------------------------------
-    # Sent in every mode, and the *only* thing sent when admin mode is off. Each field is
-    # already on screen, so forwarding it to the LLM discloses nothing beyond running the
-    # measure -- unlike unfair_tuples above, which are exact records.
-    # Every bar of the chart as {"label": str, "value": float, "std": float | None}.
-    all_bars: Optional[list[dict]] = None
-    epsilon: Optional[float] = None          # budget this measure was computed at
-    row_count: Optional[int] = None
-    column_count: Optional[int] = None
+    Carries the Phase-1 release (`values` and the exact std of the noise on them)
+    so Phase 2 can reuse it for free, plus everything Phase 3 needs to score the
+    explanation predicates.
+    """
+
+    measure_key: MeasureKey
+    criteria1: list[CriteriaTriple]
+    criteria2: list[CriteriaTriple]
+    # The two released scores, in [criteria set 1, criteria set 2] order.
+    values: list[float]
+    # Exact standard deviations of the Laplace noise on those scores. Known in
+    # closed form from each measure's sensitivity, so Phase 2 needs no budget.
+    stds: Optional[list[float]] = None
+    epsilon: float = Field(..., gt=0.0)
+    k: int = Field(3, ge=1, le=10)
+    gamma: float = Field(0.95, gt=0.5, lt=1.0)
+    tuple_k: Optional[int] = None
+    # Admin mode. Adds the non-private group means and influences beside the
+    # released ones, exactly as it does for the measure charts and the aggregate
+    # queries. Off by default: a request that does not ask gets DP output only.
+    compare_to_truth: bool = False
+    # Optional: the dataset. Normally omitted -- the backend reuses the frame
+    # cached by the most recent /api/run.
+    csv_text: str = ""
+
+
+class ExplainTextRequest(BaseModel):
+    """Ask an LLM to write the paragraph shown for a released DPXPlain explanation.
+
+    `report` is the output of /api/explain, which is a DP release; rewriting it
+    is post-processing and spends no privacy budget.
+    """
+
+    report: str
+    gemini_api_key: Optional[str] = None
 
 
 class AggQuerySpec(BaseModel):
@@ -177,62 +184,6 @@ def _criteria_to_list(criteria: list[CriteriaTriple]) -> list[list[str]]:
             out.append([t.a, t.b, t.c])
         else:
             out.append([t.a, t.b])
-    return out
-
-
-def _expand_projected_tuples_to_full_rows(
-    tuples: list[dict],
-    df_full: Optional[pd.DataFrame],
-    max_rows: int = 200,
-) -> list[dict]:
-    """Best-effort expansion of projected tuples to full dataset rows.
-
-    Some UI paths (or future measure implementations) may pass tuples that are
-    projections onto the columns referenced by the criteria set. For LLM
-    explanations we want full rows for richer context. When a cached dataset is
-    available (via the most recent /api/run), this function tries to find a
-    matching row for each projected tuple and replaces it with the full row.
-
-    Matching is done by exact string equality on the keys provided in the tuple.
-    If no match is found, the original tuple is kept.
-    """
-    if not tuples:
-        return []
-    if df_full is None or df_full.empty:
-        return tuples[:max_rows]
-
-    # If tuples already look like full rows (same number of keys as columns),
-    # keep them as-is.
-    try:
-        if isinstance(tuples[0], dict) and len(tuples[0].keys()) >= len(df_full.columns):
-            return tuples[:max_rows]
-    except Exception:
-        pass
-
-    df_str = df_full.astype(str)
-    cols = set(df_full.columns)
-    out: list[dict] = []
-
-    for t in tuples[:max_rows]:
-        if not isinstance(t, dict):
-            continue
-        keys = [k for k in t.keys() if k in cols]
-        if not keys:
-            out.append(t)
-            continue
-        mask = pd.Series([True] * len(df_str))
-        for k in keys:
-            mask &= df_str[k] == str(t.get(k, ""))
-        try:
-            idxs = df_str.index[mask]
-            if len(idxs) == 0:
-                out.append(t)
-            else:
-                row = df_full.loc[idxs[0]].to_dict()
-                out.append(row)
-        except Exception:
-            out.append(t)
-
     return out
 
 
@@ -844,109 +795,126 @@ def run(req: RunRequest, request: Request):
 
 @app.post("/api/explain")
 def explain(req: ExplainRequest):
-    """
-    Generate explanation for unfairness patterns
-    
-    If unfair_tuples and gemini_api_key are provided:
-    - Uses Gemini to analyze the problematic tuples
-    - Finds patterns and clustering in the data
-    - Returns meaningful insights about what makes these tuples unfair
-    
-    Otherwise:
-    - Returns a simple explanation based on which bar has highest value
-    """
-    # Combine tuples across all fairness criteria (when provided as groups).
-    combined_tuples = None
-    if req.unfair_tuples_by_criterion:
-        combined_tuples = [t for group in req.unfair_tuples_by_criterion for t in (group or [])]
-    elif req.unfair_tuples:
-        combined_tuples = req.unfair_tuples
+    """Explain the gap between the two criteria sets with adapted DPXPlain.
 
-    # If we only received projected tuples (e.g., limited to criteria columns),
-    # expand them to full rows using the cached dataset from the most recent run.
+    Streams NDJSON: progress objects while Phase 3 scores the predicate space,
+    then one final object carrying the explanation table and its rendered text.
+    Scoring costs two non-private measure evaluations per candidate predicate,
+    which for Repair-MaxSAT can take a while -- hence the progress reporting.
+    """
     global _LAST_DF
-    if combined_tuples and _LAST_DF is not None:
+    if req.csv_text.strip():
+        df = pd.read_csv(io.StringIO(req.csv_text))
+    elif _LAST_DF is not None:
+        df = _LAST_DF
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="No dataset available to explain from. Run the measure first.",
+        )
+
+    crit1 = _criteria_to_list(req.criteria1)
+    crit2 = _criteria_to_list(req.criteria2)
+    if not crit1 or not crit2:
+        raise HTTPException(status_code=400, detail="Both criteria sets must be non-empty.")
+    if len(req.values) < 2:
+        raise HTTPException(status_code=400, detail="Two released scores are required.")
+
+    stds = req.stds or [None, None]
+    s1 = stds[0] if len(stds) > 0 else None
+    s2 = stds[1] if len(stds) > 1 else None
+
+    def _produce(stop_event: threading.Event):
+        last = {"t": 0.0}
+
+        def progress(done: int, total: int) -> bool:
+            if stop_event.is_set():
+                return False
+            now = time.time()
+            # Throttle: one update per 150 ms, plus the first and the last.
+            if done == 1 or done == total or now - last["t"] > 0.15:
+                last["t"] = now
+                progress.pending = {"progress": {"done": done, "total": total}}
+            return True
+
+        progress.pending = None
+
         try:
-            combined_tuples = _expand_projected_tuples_to_full_rows(
-                tuples=[t for t in combined_tuples if isinstance(t, dict)],
-                df_full=_LAST_DF,
-                max_rows=200,
-            )
-        except Exception:
-            # Best-effort only; fall back to provided tuples.
-            pass
+            result_box: dict = {}
 
-    api_key = req.gemini_api_key or os.getenv("GEMINI_API_KEY")
+            def work():
+                result_box["res"] = dpxplain.explain(
+                    measure_key=req.measure_key,
+                    df=df,
+                    crit1=crit1,
+                    crit2=crit2,
+                    value1=float(req.values[0]),
+                    value2=float(req.values[1]),
+                    std1=s1,
+                    std2=s2,
+                    epsilon=float(req.epsilon),
+                    k=int(req.k),
+                    gamma=float(req.gamma),
+                    tuple_k=req.tuple_k,
+                    progress=progress,
+                    compare_to_truth=req.compare_to_truth,
+                )
 
-    # The DP release context. In private mode it is the entire prompt; in admin mode it rides
-    # along with the tuples so the answer covers both the released scores and the record
-    # patterns, instead of the patterns replacing the scores.
-    release = {
-        "measure_title": req.title,
-        "clicked_label": (req.labels[0] if req.labels else "this criteria set"),
-        "bars": req.all_bars,
-        "criteria_set": req.criteria_set,
-        "criterion_description": req.criterion_description,
-        "epsilon": req.epsilon,
-        "row_count": req.row_count,
-        "column_count": req.column_count,
-    } if req.all_bars else None
+            th = threading.Thread(target=work, daemon=True)
+            th.start()
+            while th.is_alive():
+                if progress.pending is not None:
+                    yield json.dumps(progress.pending) + "\n"
+                    progress.pending = None
+                th.join(timeout=0.1)
+            if progress.pending is not None:
+                yield json.dumps(progress.pending) + "\n"
 
-    # If we have tuples and an API key (either provided in the request or present
-    # in the server environment), use Gemini for intelligent explanation.
-    # Hints/explanations should work even when the key is only set via env.
-    if combined_tuples and api_key:
+            res = result_box.get("res")
+            if res is None:
+                yield json.dumps({"error": "Explanation failed to produce a result."}) + "\n"
+                return
+            # Computed on the backend so the dialog, the plain-text report and the
+            # readability pass all state the same conclusion.
+            res["verdict"] = dpxplain.verdict(res)
+            res["report"] = dpxplain.render_report(res)
+            yield json.dumps({"result": res}) + "\n"
+        except Exception as e:  # pragma: no cover - surfaced to the UI
+            traceback.print_exc()
+            yield json.dumps({"error": f"Explanation failed: {e}"}) + "\n"
+
+    stop_event = threading.Event()
+
+    async def generate():
+        loop = asyncio.get_running_loop()
+        gen = _produce(stop_event)
         try:
-            criterion_desc = req.criterion_description or "fairness criterion"
-            crit_payload = {"criteria_set": req.criteria_set, "description": criterion_desc} if req.criteria_set else criterion_desc
-            if req.measure_key:
-                os.environ["EQUIPRIV_MEASURE_KEY"] = req.measure_key
+            while True:
+                chunk = await loop.run_in_executor(None, lambda: next(gen, None))
+                if chunk is None:
+                    break
+                yield chunk
+        finally:
+            stop_event.set()
 
-            explanation = analyze_unfair_tuples(
-                tuples=combined_tuples,
-                dataset_shape=(1000, len(req.unfair_tuples[0]) if req.unfair_tuples else 10),  # estimate
-                criteria_description=crit_payload,
-                # Prefer an explicit key from the request, but fall back to
-                # the server environment (GEMINI_API_KEY) so the frontend never
-                # needs to handle secrets.
-                api_key=api_key,
-                top_n=100,  # Analyze top 100 unfair tuples
-                unfairness_score=(req.values[0] if req.values else None),
-                release=release,
-            )
-            return {"explanation": explanation}
-        except Exception as e:
-            # Keep failure messages concise for the UI.
-            return {"explanation": f"Gemini analysis failed: {str(e)}"}
+    return StreamingResponse(generate(), media_type="application/x-ndjson")
 
-    # No tuples: the caller is in private mode, where sending records would break the very
-    # guarantee the demo is about. Explain from the DP release alone -- noisy scores, their
-    # exact noise std, epsilon and the criteria -- so the histogram is still explainable with
-    # nothing about any individual leaving the machine.
-    if api_key and release:
-        try:
-            explanation = explain_from_dp_release(**release, api_key=api_key)
-            return {"explanation": explanation}
-        except Exception as e:
-            return {"explanation": f"Gemini analysis failed: {str(e)}"}
 
-    
-    # Fallback: simple explanation based on highest value
-    if not req.values:
-        return {"explanation": "No values to explain."}
+@app.post("/api/explain/text")
+def explain_text(req: ExplainTextRequest):
+    """Write the paragraph shown for a finished DPXPlain explanation.
 
-    idx = int(max(range(len(req.values)), key=lambda i: req.values[i]))
-    label = req.labels[idx] if idx < len(req.labels) else f"bar {idx+1}"
-    val = req.values[idx]
-    # Name the actual reason. Without a key this is the only path a click can take, in either
-    # mode, and blaming the tuples sends the reader looking in the wrong place.
-    reason = (
-        "A written explanation needs a Gemini API key: set GEMINI_API_KEY in backend/.env "
-        "(or as an environment variable) and restart the backend."
-        if not api_key else
-        "No release context or example tuples were provided to explain it from."
-    )
-    return {"explanation": f"Unfairness for {label} is ≈ {val:.4f}. {reason}"}
+    Not optional: the UI calls this for every explanation and shows the result
+    above the table. The input is already a DP release, so this is
+    post-processing: it spends no privacy budget and exposes no record. If it
+    fails, the caller falls back to the locally computed report.
+    """
+    if not req.report.strip():
+        raise HTTPException(status_code=400, detail="Nothing to explain.")
+    try:
+        return {"explanation": write_explanation(req.report, req.gemini_api_key)}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 @app.post("/api/query")

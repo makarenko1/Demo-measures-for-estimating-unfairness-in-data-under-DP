@@ -24,25 +24,40 @@
  * same 1/eps shape, no reliance on a value the private pipeline never releases.
  */
 
-import { useMemo, useState } from 'react';
-import type { MeasureConfigState, MeasureKey } from './LeftPanel';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { HelpCircle } from 'lucide-react';
+import Tooltip from './Tooltip';
+import type { MeasureKey } from './LeftPanel';
+
 
 const EPS_MIN = 0.01;
-const EPS_MAX = 10;
+// The upper end of the plotted range. Not a constant any more: epsilon used to be
+// entered per measure, but it is one central box now and accepts any positive
+// number, so a run at eps=25 put the measured marker at x=938 in an 860-wide
+// viewBox -- drawn clean off the chart, with the slider pinned silently at 10.
+// The axis now stretches to cover whatever budget the run actually used.
+const EPS_MAX_DEFAULT = 10;
 const L_MIN = Math.log10(EPS_MIN);
-const L_MAX = Math.log10(EPS_MAX);
 
 // Quantiles of |Laplace(b)| in units of b: P(|X| <= t) = 1 - exp(-t/b), so t = b * ln(1/(1-p)).
 // Used for the shaded band. The paper draws a min-max envelope over its repetitions, which is a
 // sample extremum and so widens with the number of repetitions; these are fixed properties of
 // the mechanism and do not move.
-const Q10 = Math.log(1 / 0.9);   // 0.105
-const Q90 = Math.log(10);        // 2.303
+const Q10 = Math.log(1 / 0.9);   // 0.105 -- 10th percentile of |Laplace|/b
+const Q90 = Math.log(10);        // 2.303 -- 90th percentile, so the band between
+                                 // them is where 80% of single releases land.
+                                 // The legend says it that way round: "10th-90th
+                                 // percentile of one release" made the reader do
+                                 // the subtraction to find out it meant "most of
+                                 // them".
 
 // Plot geometry (viewBox units; the SVG itself scales to its container).
 const W = 860;
-const H = 400;
-const M = { l: 118, r: 18, t: 18, b: 56 };
+// Chosen so the plot area renders about as tall as the bar charts beside it:
+// the SVG scales to the column width (860 -> ~530px), so PH of 382 lands at
+// ~236px, the height of a measure or model histogram.
+const H = 409;
+const M = { l: 152, r: 18, t: 18, b: 92 }; // PH = 409 - 18 - 92 = 299, which renders at ~196px -- the bar charts' height
 const PW = W - M.l - M.r;
 const PH = H - M.t - M.b;
 
@@ -60,7 +75,7 @@ type Curve = {
 };
 
 /** Colors per measure, one step darker in the light theme so every line keeps its contrast. */
-function measureColor(key: MeasureKey, isLight: boolean): string {
+export function measureColor(key: MeasureKey, isLight: boolean): string {
   const dark: Record<MeasureKey, string> = {
     mutual_information_baseline: '#38bdf8', // sky-400
     mi_proxy_tvd: '#e879f9',                // fuchsia-400
@@ -79,19 +94,6 @@ function measureColor(key: MeasureKey, isLight: boolean): string {
 /** Two significant figures, with the trailing-zero noise stripped. */
 function sig(v: number, digits = 2): string {
   return String(parseFloat(v.toPrecision(digits)));
-}
-
-function formatError(v: number, relative: boolean): string {
-  if (!Number.isFinite(v)) return '—';
-  if (relative) {
-    const pct = v * 100;
-    if (pct >= 10) return `${Math.round(pct)}%`;
-    if (pct >= 0.001) return `${sig(pct)}%`;
-    return `${pct.toExponential(1)}%`;
-  }
-  if (v === 0) return '0';
-  const exp = Math.floor(Math.log10(Math.abs(v)));
-  return exp >= -3 && exp < 5 ? sig(v, 3) : v.toExponential(1);
 }
 
 function formatEps(e: number): string {
@@ -120,29 +122,69 @@ function formatTick(v: number, relative: boolean): string {
  * input is only a fallback for a response predating that, since a user can edit the input after
  * a run and anchoring the curve to it would misplace the whole line.
  */
-function runEpsilon(m: any, measures: MeasureConfigState): number {
+function runEpsilon(m: any, fallbackEpsilon: string): number {
   const reported = Number(m?.epsilon);
   if (Number.isFinite(reported) && reported > 0) return reported;
-  return Number(measures.epsilon?.[m?.measureKey as MeasureKey]);
+  return Number(fallbackEpsilon);
+}
+
+/**
+ * One legend row, built to match LeftPanel's LegendItem exactly: a 20px swatch,
+ * then `text-xl md:text-2xl text-white/85`. The measure histogram sits beside
+ * this panel, so anything that reads differently reads as a different kind of
+ * thing.  The swatches are the chart's own marks at the chart's own values --
+ * same stroke width, same dash pattern, same band opacity -- rather than an
+ * approximation that drifts the next time the chart is touched.
+ */
+function CurveLegendItem({ swatch, label }: { swatch: React.ReactNode; label: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-5 h-5 flex items-center justify-center shrink-0">{swatch}</span>
+      <span className="text-xl md:text-2xl text-white/85">{label}</span>
+    </div>
+  );
 }
 
 export default function PrivacyAccuracyPanel({
   results,
-  measures,
+  fallbackEpsilon,
   compareToTruth,
   isLight,
+  hideLegend = false,
 }: {
   results: { measures: any[] } | null;
-  measures: MeasureConfigState;
+  /** The central budget, used only if a result predates the backend reporting its own. */
+  fallbackEpsilon: string;
   compareToTruth: boolean;
   isLight: boolean;
+  /** The measure card and this one share a single legend below them, so neither
+   *  carries its own. */
+  hideLegend?: boolean;
 }) {
   // Start the slider where the run actually sits, so the panel opens on the user's own result
   // rather than an arbitrary budget.
-  const runEps = results?.measures?.map((m) => runEpsilon(m, measures)).find((e) => Number.isFinite(e) && e > 0);
-  const [epsilon, setEpsilon] = useState(() =>
-    Math.min(EPS_MAX, Math.max(EPS_MIN, runEps ?? 1)),
-  );
+  const runEps = results?.measures?.map((m) => runEpsilon(m, fallbackEpsilon)).find((e) => Number.isFinite(e) && e > 0);
+  // Always include the run itself, rounded up to the next decade so the axis
+  // still lands on clean powers of ten.
+  const EPS_MAX =
+    runEps && runEps > EPS_MAX_DEFAULT
+      ? Math.pow(10, Math.ceil(Math.log10(runEps)))
+      : EPS_MAX_DEFAULT;
+  const L_MAX = Math.log10(EPS_MAX);
+  const [epsilon, setEpsilon] = useState(() => Math.max(EPS_MIN, runEps ?? 1));
+
+  // Re-anchor on every new run. The initializer alone only fires on first mount,
+  // so after a second run at a different budget the slider still pointed at the
+  // previous one -- and once the axis shrank back it sat silently pinned at the
+  // new maximum. Dragging within a run is still respected; only a change of run
+  // moves it.
+  const lastRunEps = useRef(runEps);
+  useEffect(() => {
+    if (runEps && runEps !== lastRunEps.current) {
+      lastRunEps.current = runEps;
+      setEpsilon(Math.max(EPS_MIN, runEps));
+    }
+  }, [runEps]);
 
   // Theme-dependent chrome. Kept as explicit values rather than Tailwind classes because the
   // SVG needs them as paint attributes, and `.theme-light` rules do not reach into stroke/fill.
@@ -154,7 +196,7 @@ export default function PrivacyAccuracyPanel({
   const panelBg = isLight ? 'rgba(15,23,42,0.03)' : 'rgba(255,255,255,0.04)';
 
   // Build one curve per (measure, criteria set) from data the histograms already carry.
-  const { curves, relative, missingTruth } = useMemo(() => {
+  const { curves, relative } = useMemo(() => {
     const out: Curve[] = [];
     let anyMissingTruth = false;
 
@@ -174,7 +216,7 @@ export default function PrivacyAccuracyPanel({
     for (const m of results?.measures ?? []) {
       for (const k of [0, 1] as const) {
         const std0 = m?.main?.stdValues?.[k];
-        const eps0 = runEpsilon(m, measures);
+        const eps0 = runEpsilon(m, fallbackEpsilon);
         if (typeof std0 !== 'number' || !Number.isFinite(std0) || std0 <= 0) continue;
         if (!Number.isFinite(eps0) || eps0 <= 0) continue;
         candidates.push({ m, k });
@@ -187,7 +229,7 @@ export default function PrivacyAccuracyPanel({
 
     for (const { m, k } of candidates) {
       const std0 = m.main.stdValues[k] as number;
-      const eps0 = runEpsilon(m, measures);
+      const eps0 = runEpsilon(m, fallbackEpsilon);
       // std = sqrt(2) * b, and b scales as 1/eps, so C = b(eps_0) * eps_0 pins the whole curve.
       let c = (std0 / Math.SQRT2) * eps0;
       const denom = allRelative ? usableDenom(m, k)! : 1;
@@ -217,7 +259,7 @@ export default function PrivacyAccuracyPanel({
     }
 
     return { curves: out, relative: allRelative, missingTruth: anyMissingTruth };
-  }, [results, measures, compareToTruth]);
+  }, [results, fallbackEpsilon, compareToTruth]);
 
   // Log-log scales. Every curve is C/eps, so each is a straight line of slope -1 here; they are
   // parallel and never cross, which is why eight of them stay readable at once.
@@ -249,7 +291,7 @@ export default function PrivacyAccuracyPanel({
     const out: number[] = [];
     for (let d = Math.ceil(L_MIN); d <= Math.floor(L_MAX); d++) out.push(Math.pow(10, d));
     return out;
-  }, []);
+  }, [L_MAX]);
   const yTicks = useMemo(() => {
     if (!yBounds) return [];
     const out: number[] = [];
@@ -258,25 +300,54 @@ export default function PrivacyAccuracyPanel({
     // Thin the labels out on a tall axis so they never overlap.
     const step = Math.max(1, Math.ceil((to - from) / 7));
     for (let d = from; d <= to + 1e-9; d += step) out.push(Math.pow(10, d));
-    return out;
+    // Drop the bottom decade. It sits on the axis line, is the least useful
+    // number on the chart, and crowds the x-axis labels directly under it.
+    return out.slice(1);
   }, [yBounds]);
 
-  const sliderT = (Math.log10(epsilon) - L_MIN) / (L_MAX - L_MIN);
+  // The slider holds its position across re-runs, so a run at eps=25 followed by
+  // one at eps=1 would leave it pointing outside the (now shorter) axis. Clamp
+  // for display rather than resetting it, which would throw away the position
+  // the user dragged to.
+  const epsShown = Math.min(EPS_MAX, Math.max(EPS_MIN, epsilon));
+  const sliderT = (Math.log10(epsShown) - L_MIN) / (L_MAX - L_MIN);
 
   const hasData = curves.length > 0 && yBounds !== null;
   const metricLabel = relative ? 'relative error' : 'absolute error';
 
+  const legendColor = curves.length ? measureColor(curves[0].measureKey, isLight) : ink;
+
   return (
-    <div className="mt-4">
-      <p className="mt-1 text-2xl text-white/90">
-        <span className="light-black">
-          <span className="text-white/65">
-            Expected error of a single ε-DP release, as a function of the privacy budget. Drag the
-            slider to read the trade-off at any ε — the curve is derived from each measure's
-            sensitivity, so nothing is recomputed and no additional budget is spent.
-          </span>
-        </span>
-      </p>
+    <div className="rounded-2xl border border-white/10 bg-white/5 p-5 shadow-glow h-full flex flex-col">
+      <div className="relative flex items-start justify-center gap-4">
+        <h4 className="w-full text-center text-xl md:text-2xl font-extrabold text-white">
+          Error vs. Privacy Budget
+        </h4>
+        <div className="absolute right-0 top-0">
+          <Tooltip
+            wide
+            label={
+              <span className="block space-y-2">
+                <span className="block">
+                  Expected error of a single ε-DP release, as a function of the privacy budget.
+                  Drag the slider to read the trade-off at any ε — the curve is derived from each
+                  measure's sensitivity, so nothing is recomputed and no additional budget is spent.
+                </span>
+                <span className="block">
+                  <span className="font-semibold text-white/95">Why “relative”?</span> The error is
+                  divided by the measure's true, non-private value, so it reads as a share of what
+                  is being measured. The two criteria sets score far apart, and the same amount of
+                  noise matters much more to the smaller one — a ratio makes them comparable, and
+                  it is what the paper plots. Outside admin mode there is no true value to divide
+                  by, so the axis switches to absolute error in the measure's own units.
+                </span>
+              </span>
+            }
+          >
+            <HelpCircle className="w-6 h-6 text-white/45 hover:text-white/80" />
+          </Tooltip>
+        </div>
+      </div>
 
       {!hasData ? (
         <div
@@ -288,7 +359,7 @@ export default function PrivacyAccuracyPanel({
         </div>
       ) : (
         <>
-          <div className="mt-4 rounded-2xl border border-white/10 p-4" style={{ backgroundColor: panelBg }}>
+          <div className="mt-4">
             <svg
               viewBox={`0 0 ${W} ${H}`}
               className="w-full h-auto"
@@ -347,7 +418,11 @@ export default function PrivacyAccuracyPanel({
                     Hollow so they read as observations against the derived lines, with a
                     whisker over the min-max of the individual releases. */}
                 {curves.map((cu) =>
-                  cu.measured ? (
+                  // Only while the slider is still on the budget the run used.
+                  // These are observations at one epsilon; leaving them pinned
+                  // there while the reader drags elsewhere invites reading them
+                  // against a curve they say nothing about.
+                  cu.measured && Math.abs(Math.log10(epsShown) - Math.log10(cu.measured.eps)) < 0.01 ? (
                     <g key={`meas-${cu.id}`}>
                       <line
                         x1={x(cu.measured.eps)}
@@ -372,9 +447,9 @@ export default function PrivacyAccuracyPanel({
 
                 {/* Slider marker: a rule at the chosen budget, with a dot where it meets each curve. */}
                 <line
-                  x1={x(epsilon)}
+                  x1={x(epsShown)}
                   y1={M.t}
-                  x2={x(epsilon)}
+                  x2={x(epsShown)}
                   y2={M.t + PH}
                   stroke={markerColor}
                   strokeWidth={2}
@@ -382,8 +457,8 @@ export default function PrivacyAccuracyPanel({
                 {curves.map((cu) => (
                   <circle
                     key={`dot-${cu.id}`}
-                    cx={x(epsilon)}
-                    cy={y(cu.c / epsilon)}
+                    cx={x(epsShown)}
+                    cy={y(cu.c / epsShown)}
                     r={5}
                     fill={measureColor(cu.measureKey, isLight)}
                     stroke={isLight ? '#ffffff' : '#0B1020'}
@@ -397,36 +472,36 @@ export default function PrivacyAccuracyPanel({
               <line x1={M.l} y1={M.t} x2={M.l} y2={M.t + PH} stroke={axis} strokeWidth={1.5} />
 
               {xTicks.map((t) => (
-                <text key={`tx-${t}`} x={x(t)} y={M.t + PH + 26} textAnchor="middle" fontSize={19} fill={muted}>
+                <text key={`tx-${t}`} x={x(t)} y={M.t + PH + 36} textAnchor="middle" fontSize={30} fill={muted}>
                   {formatEps(t)}
                 </text>
               ))}
               {yTicks.map((t) => (
-                <text key={`ty-${t}`} x={M.l - 10} y={y(t) + 6} textAnchor="end" fontSize={18} fill={muted}>
+                <text key={`ty-${t}`} x={M.l - 14} y={y(t) + 10} textAnchor="end" fontSize={29} fill={muted}>
                   {formatTick(t, relative)}
                 </text>
               ))}
 
-              <text x={M.l + PW / 2} y={H - 8} textAnchor="middle" fontSize={21} fill={ink} fontWeight={700}>
+              <text x={M.l + PW / 2} y={H - 12} textAnchor="middle" fontSize={34} fill={ink} fontWeight={500}>
                 privacy budget ε (log scale)
               </text>
               <text
-                x={16}
-                y={M.t + PH / 2}
+                x={28}
+                y={H / 2}
                 textAnchor="middle"
-                fontSize={21}
+                fontSize={34}
                 fill={ink}
-                fontWeight={700}
-                transform={`rotate(-90 16 ${M.t + PH / 2})`}
+                fontWeight={500}
+                transform={`rotate(-90 28 ${H / 2})`}
               >
-                expected {metricLabel} (log)
+                {metricLabel} (log scale)
               </text>
             </svg>
           </div>
 
           {/* Budget slider */}
-          <div className="mt-4 flex items-center gap-4">
-            <span className="text-2xl font-extrabold text-white whitespace-nowrap">ε = {formatEps(epsilon)}</span>
+          <div className="mt-4 flex items-center justify-center gap-4">
+            <span className="text-2xl font-extrabold text-white whitespace-nowrap">ε = {formatEps(epsShown)}</span>
             <input
               type="range"
               min={0}
@@ -437,70 +512,59 @@ export default function PrivacyAccuracyPanel({
                 const t = Number(e.target.value);
                 setEpsilon(Math.pow(10, L_MIN + t * (L_MAX - L_MIN)));
               }}
-              className="flex-1 h-2 cursor-pointer"
-              style={{ accentColor: isLight ? '#3f3f46' : '#a1a1aa' }}
+              className="eps-slider w-72 max-w-[65%]"
               aria-label="Privacy budget epsilon"
             />
-            <span className="text-lg text-white/65 whitespace-nowrap">
-              {formatEps(EPS_MIN)} — more private · less private — {formatEps(EPS_MAX)}
-            </span>
           </div>
 
-          {/* Readout at the chosen budget */}
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full text-xl text-white/85">
-              <thead>
-                <tr className="text-left text-white/65">
-                  <th className="pb-2 pr-6 font-semibold">Measure</th>
-                  <th className="pb-2 pr-6 font-semibold">Criteria set 1</th>
-                  <th className="pb-2 font-semibold">Criteria set 2</th>
-                </tr>
-              </thead>
-              <tbody>
-                {Array.from(new Set(curves.map((c) => c.measureKey))).map((key) => {
-                  const row = curves.filter((c) => c.measureKey === key);
-                  const title = row[0]?.title ?? key;
-                  const cell = (k: 0 | 1) => {
-                    const cu = row.find((c) => c.setIndex === k);
-                    return cu ? formatError(cu.c / epsilon, relative) : '—';
-                  };
-                  return (
-                    <tr key={key} className="border-t border-white/10">
-                      <td className="py-2 pr-6">
-                        <span className="inline-flex items-center gap-2">
-                          <span
-                            className="inline-block w-5 h-[3px] rounded"
-                            style={{ backgroundColor: measureColor(key, isLight) }}
-                          />
-                          {title}
-                        </span>
-                      </td>
-                      <td className="py-2 pr-6">{cell(0)}</td>
-                      <td className="py-2">{cell(1)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          {/* Legend. Normally hidden: the measure card and this one share a single
+              legend below them, so neither repeats the other's rows. Kept behind
+              the flag so the panel still stands on its own. */}
+          {!hideLegend && (
+            <div className="mt-auto pt-4 flex justify-center">
+              <div className="grid grid-cols-2 gap-y-2 gap-x-6">
+                <CurveLegendItem
+                  label="Criteria set 1"
+                  swatch={
+                    <svg width="20" height="20" aria-hidden>
+                      <line x1="0" y1="10" x2="20" y2="10" stroke={legendColor}
+                        strokeWidth={2.5} strokeLinecap="round" />
+                    </svg>
+                  }
+                />
+                <CurveLegendItem
+                  label="Criteria set 2"
+                  swatch={
+                    <svg width="20" height="20" aria-hidden>
+                      <line x1="0" y1="10" x2="20" y2="10" stroke={legendColor}
+                        strokeWidth={2.5} strokeDasharray="7 5" strokeLinecap="round" />
+                    </svg>
+                  }
+                />
+                <CurveLegendItem
+                  label="80% of noisy values"
+                  swatch={
+                    <span className="block w-5 h-4 rounded"
+                      style={{ backgroundColor: legendColor, opacity: 0.1 }} />
+                  }
+                />
+                {curves.some((c) => c.measured) && (
+                  <CurveLegendItem
+                    label={`Measured (${Math.max(...curves.map((c) => c.measured?.runs ?? 0))} runs)`}
+                    swatch={
+                      <svg width="20" height="20" aria-hidden>
+                        <line x1="10" y1="2" x2="10" y2="18" stroke={legendColor}
+                          strokeWidth={2} opacity={0.75} />
+                        <circle cx="10" cy="10" r="5" fill={isLight ? '#ffffff' : '#0B1020'}
+                          stroke={legendColor} strokeWidth={2.5} />
+                      </svg>
+                    }
+                  />
+                )}
+              </div>
+            </div>
 
-          <div className="mt-3 text-lg text-white/65 leading-relaxed">
-            <span className="light-black">
-              Solid lines are criteria set 1, dashed are criteria set 2. The shaded band spans the
-              10th–90th percentile of the error of one release.{' '}
-              {curves.some((c) => c.measured)
-                ? `Hollow markers are the measured runs — mean |release − truth| over ${
-                    Math.max(...curves.map((c) => c.measured?.runs ?? 0))
-                  } repetitions at the budget each measure ran at, with the whisker spanning the individual releases. `
-                : ''}
-              {relative
-                ? 'Error is relative to the non-private value, matching the paper.'
-                : 'Error is absolute: relative error would need the non-private value, which admin mode releases and this mode does not.'}
-              {missingTruth
-                ? ' (Some measure has a non-private value at zero, so the panel shows absolute error rather than a ratio that would blow up.)'
-                : ''}
-            </span>
-          </div>
+          )}
         </>
       )}
     </div>

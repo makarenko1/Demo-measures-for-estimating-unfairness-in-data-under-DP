@@ -15,6 +15,63 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
+import { apiWriteExplanation } from '../api';
+
+/**
+ * One row of the DPXPlain explanation table: a predicate and a confidence
+ * interval for its relative influence on the gap.  Definition 4.11 of the paper
+ * is a 5-tuple -- it also carries a CI for the predicate's rank among all
+ * candidates -- but that one is not released here; see backend/dpxplain.py.
+ */
+export interface DpExplanationRow {
+  predicate: string;
+  attribute: string;
+  value: string;
+  influenceCI: [number, number];
+  relInfluenceCI: [number, number] | null;
+  /** Admin mode only: the influence before noise, for comparison. */
+  trueRelInfluence?: number | null;
+  /** Predicates selecting exactly the same rows, merged before scoring so they
+   *  cannot take a second slot in the top-k for the same group. */
+  aliases?: string[];
+}
+
+/** The full result of an adapted-DPXPlain run, as returned by /api/explain. */
+export interface DpExplanation {
+  measureKey: string;
+  higherLabel: string;
+  lowerLabel: string;
+  higherValue: number;
+  lowerValue: number;
+  observedGap: number;
+  gapCI: [number, number];
+  gamma: number;
+  epsilon: number;
+  questionHolds: boolean;
+  rows: DpExplanationRow[];
+  predicateSpaceSize: number;
+  /** Admin mode: true values accompany the released ones. */
+  compareToTruth?: boolean;
+  /** How many candidates were dropped as duplicates of another. */
+  duplicatesMerged?: number;
+  k: number;
+  budgetSplit: { topk: number; influenceCI: number };
+  /** The two conclusions in plain words, computed on the backend so the dialog,
+   *  the plain-text report and the readability pass can never disagree. */
+  verdict?: {
+    gapHolds: boolean;
+    establishedCount: number;
+    dampingCount: number;
+    candidateCount: number;
+    gapLine: string;
+    causeLine: string;
+  };
+  influenceSensitivity?: number;
+  noiseScales?: { topkGumbel: number | null; influenceLaplace: number | null; influenceMargin: number | null };
+  aborted?: boolean;
+  note?: string;
+  report: string;
+}
 
 /**
  * Bar graph data structure containing categories and their values
@@ -80,16 +137,32 @@ export default function InteractiveGraph({
   criteriaPopovers,
   colorScheme = 'criteria',
   compactLabels = false,
+  footer,
+  chartOffsetTop = 0,
 }: {
   title: string;
   data: BarGraphData;
   showGroundTruth: boolean;
-  onRequestExplanation?: (data: BarGraphData, title: string, barIndex: number) => Promise<string>;
+  onRequestExplanation?: (
+    data: BarGraphData,
+    title: string,
+    barIndex: number,
+    onProgress?: (done: number, total: number) => void,
+    signal?: AbortSignal
+  ) => Promise<DpExplanation>;
   interactive?: boolean;
   suppressLegend?: boolean;
   criteriaPopovers?: Record<string, string>;
   colorScheme?: 'criteria' | 'models';
   compactLabels?: boolean;
+  /** Rendered inside the card under the chart -- the legend, so this card and the
+   *  trade-off card beside it have the same three parts in the same order. */
+  footer?: React.ReactNode;
+  /** Extra pixels above the chart. Used by the measure card to drop its plot to
+   *  the same line as the trade-off plot beside it: that one sits lower by its
+   *  SVG container's padding plus the viewBox's own top margin. Both plots are
+   *  the same height, so matching their tops matches their centres. */
+  chartOffsetTop?: number;
 }) {
   const showLegend = showGroundTruth && !suppressLegend;
   // Track light/dark theme so the std error bars stay visible in light mode.
@@ -114,8 +187,20 @@ export default function InteractiveGraph({
   const [hoveredCaption, setHoveredCaption] = useState<string | null>(null);
 
   const [showExplanation, setShowExplanation] = useState(false);
-  const [explanationText, setExplanationText] = useState('');
+  const [explanation, setExplanation] = useState<DpExplanation | null>(null);
+  const [explanationError, setExplanationError] = useState('');
   const [isLoadingExplanation, setIsLoadingExplanation] = useState(false);
+  const [explainProgress, setExplainProgress] = useState<{ done: number; total: number } | null>(null);
+  // Wall-clock start of the current scoring run, for the remaining-time estimate.
+  const explainStartRef = useRef<number>(0);
+  // The written paragraph for the finished explanation. Not optional: it runs
+  // on every explanation and is what the reader is shown first. `writeError` is
+  // the fallback path -- no key, no network, or a rewrite that invented a
+  // number -- in which case the computed report is shown on its own.
+  const [explanationText, setExplanationText] = useState<string | null>(null);
+  const [isWriting, setIsWriting] = useState(false);
+  const [writeError, setWriteError] = useState('');
+  const explainAbortRef = useRef<AbortController | null>(null);
 
   // Prevent duplicate /api/explain calls for a single user click.
   // (Some browsers fire both pointer and mouse events; also bubbling can trigger multiple handlers.)
@@ -131,38 +216,70 @@ export default function InteractiveGraph({
     }
   }, [showExplanation]);
 
-  const normalizeExplanation = (text: string) => {
-    const t = (text ?? '').toString();
-    // Some backend/SDK errors leak internal variable names. Present a clear, actionable message instead.
-    if (/openaiApiKey/i.test(t) || /api\s*key.*not\s*defined/i.test(t)) {
-      return (
-        "Gemini explanation is unavailable because the Gemini API key isn't configured for the backend.\n\n" +
-        "Set GEMINI_API_KEY in backend/.env (or as an environment variable) and restart the backend."
-      );
-    }
-    return t;
-  };
-
   const triggerExplanation = async (barIndex: number) => {
     if (explainInFlightRef.current) return;
     explainInFlightRef.current = true;
     setIsLoadingExplanation(true);
     setShowExplanation(true);
-    setExplanationText('');
+    setExplanation(null);
+    setExplanationError('');
+    setExplainProgress(null);
+    setExplanationText(null);
+    setWriteError('');
+    const controller = new AbortController();
+    explainAbortRef.current = controller;
+    explainStartRef.current = Date.now();
     try {
       if (!onRequestExplanation) return;
-      const text = await onRequestExplanation(data, title, (barIndex ?? 0));
-      setExplanationText(normalizeExplanation(text));
+      const res = await onRequestExplanation(
+        data,
+        title,
+        barIndex ?? 0,
+        (done, total) => setExplainProgress({ done, total }),
+        controller.signal
+      );
+      setExplanation(res);
+      // Mandatory second step: the paragraph the reader actually reads. Kept out
+      // of /api/explain so the progress bar for predicate scoring finishes first
+      // and this gets its own status line.
+      if (res?.report) {
+        setIsWriting(true);
+        try {
+          const w = await apiWriteExplanation(res.report, controller.signal);
+          setExplanationText(w.explanation);
+        } catch (we: any) {
+          if (!controller.signal.aborted && we?.name !== 'AbortError') {
+            setWriteError(
+              typeof we?.message === 'string' && we.message.trim()
+                ? we.message
+                : 'Could not write the explanation.'
+            );
+          }
+        } finally {
+          setIsWriting(false);
+        }
+      }
     } catch (e: any) {
-      const msg =
-        typeof e?.message === 'string' && e.message.trim()
-          ? e.message
-          : 'Sorry — could not generate an explanation right now.';
-      setExplanationText(normalizeExplanation(msg));
+      if (controller.signal.aborted || e?.name === 'AbortError') {
+        setExplanationError('Explanation cancelled.');
+      } else {
+        setExplanationError(
+          typeof e?.message === 'string' && e.message.trim()
+            ? e.message
+            : 'Sorry — could not generate an explanation right now.'
+        );
+      }
     } finally {
       setIsLoadingExplanation(false);
+      setExplainProgress(null);
+      explainAbortRef.current = null;
       explainInFlightRef.current = false;
     }
+  };
+
+  const closeExplanation = () => {
+    explainAbortRef.current?.abort();
+    setShowExplanation(false);
   };
 
   const handleHalfClick = (barIndex: number) => {
@@ -173,11 +290,25 @@ export default function InteractiveGraph({
     void triggerExplanation(barIndex ?? 0);
   };
 
+  // Remaining-time estimate for predicate scoring. Repair-MaxSAT costs seconds
+  // per predicate and the space can run to a hundred, so without this the modal
+  // looks hung on exactly the measure where it is slowest. Extrapolated from the
+  // run's own throughput rather than a per-measure constant.
+  const etaText = (() => {
+    if (!explainProgress || explainProgress.done < 2 || !explainStartRef.current) return '';
+    const elapsed = (Date.now() - explainStartRef.current) / 1000;
+    const remaining = (elapsed / explainProgress.done) * (explainProgress.total - explainProgress.done);
+    if (!Number.isFinite(remaining) || remaining < 2) return '';
+    if (remaining < 90) return `about ${Math.ceil(remaining)}s left`;
+    if (remaining < 5400) return `about ${Math.ceil(remaining / 60)} min left`;
+    return `about ${(remaining / 3600).toFixed(1)} h left`;
+  })();
+
   // Include the whisker's upper end so error-bar caps stay inside the chart area.
   const valuePlusStd = data.values.map((v, i) => v + (data.stdValues?.[i] ?? 0));
   const maxVal = Math.max(1e-9, ...valuePlusStd, ...(data.trueValues ?? []));
-  const chartHeight = 150; // px
-  const containerExtra = 50; // extra room for value label above bars
+  const chartHeight = 118; // px
+  const containerExtra = 42; // extra room for value label above bars
 
   // The hint should always be available when hovering over any part of the histogram
   // (bars OR the gray background), regardless of the "interactive" repair setting.
@@ -277,13 +408,9 @@ export default function InteractiveGraph({
         </div>
       ) : null}
 
-      {/* Growing spacer: when cards are stretched to equal height (measure row),
-          this absorbs the slack so every card's chart is pushed to the bottom.
-          That keeps the bar-container bottoms aligned across cards regardless of
-          how many lines each title wraps to. */}
-      <div className="flex-1" aria-hidden />
 
       <div
+        style={chartOffsetTop ? { marginTop: chartOffsetTop } : undefined}
         className="relative mt-4 grid grid-cols-1 sm:grid-cols-2 gap-1 overflow-visible"
         // Allow clicking anywhere within the histogram area (including the gap/gray area)
         // and route it to the correct criteria-set explanation.
@@ -486,37 +613,72 @@ export default function InteractiveGraph({
         </div>
       )}
 
-      {/* Explanation modal */}
+      {footer}
+
+      {/* Explanation modal: the DPXPlain explanation table. */}
       {showExplanation && (
         // Render via portal so it is centered in the actual viewport (not affected by
         // any transformed/positioned ancestors).
         typeof document !== 'undefined'
           ? createPortal(
               <div className="fixed inset-0 z-[10000]">
-                <div
-                  className="absolute inset-0 bg-black/60"
-                  onClick={() => setShowExplanation(false)}
-                />
-                <div className="absolute left-1/2 top-1/2 z-10 w-[min(64rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-ink-950/95 p-6 shadow-glow max-h-[85vh] overflow-auto">
+                <div className="absolute inset-0 bg-black/60" onClick={closeExplanation} />
+                <div className="absolute left-1/2 top-1/2 z-10 w-[min(40rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-ink-950/95 p-6 shadow-glow max-h-[85vh] overflow-auto">
                   <div className="flex items-start justify-between gap-4">
-                    <h3 className="text-xl font-extrabold text-white">Explanation</h3>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => setShowExplanation(false)}
-                    >
+                    <div>
+                      <h3 className="text-2xl font-extrabold text-white">Explanation</h3>
+                    </div>
+                    <button type="button" className="btn-secondary" onClick={closeExplanation}>
                       Close
                     </button>
                   </div>
 
-                  <div className="mt-4 rounded-xl border border-white/10 bg-white/5 p-4">
+                  <div className="mt-4">
                     {isLoadingExplanation ? (
-                      <p className="text-lg text-white/75">Generating…</p>
-                    ) : (
-                      <p className="text-base md:text-lg text-white/85 leading-relaxed whitespace-pre-wrap">
-                        {explanationText}
-                      </p>
-                    )}
+                      <div>
+                        <p className="text-lg text-white/75">
+                          {!explainProgress
+                            ? 'Preparing…'
+                            : explainProgress.done === 0
+                              ? `Preparing to score ${explainProgress.total} candidate predicates…`
+                              : `Scoring explanation predicates… ${explainProgress.done} of ${explainProgress.total}${
+                                  etaText ? ` · ${etaText}` : ''
+                                }`}
+                        </p>
+                        {explainProgress && explainProgress.total > 0 && (
+                          <div className="mt-3 h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-sky-400 to-fuchsia-400 transition-[width] duration-150"
+                              style={{ width: `${(100 * explainProgress.done) / explainProgress.total}%` }}
+                            />
+                          </div>
+                        )}
+                        <p className="mt-3 text-sm text-white/45">
+                          Each candidate predicate costs one re-evaluation of the measure on the
+                          data without its rows.
+                        </p>
+                        {/* Repair-MaxSAT runs a MaxSAT solve per chunk, so one
+                            re-evaluation is seconds and a whole predicate space
+                            can run to hours on a real dataset. Saying so up front
+                            is the difference between a long wait and a hang. */}
+                        {title.toLowerCase().includes('repair') && (
+                          <p className="mt-2 text-sm text-amber-200/70">
+                            Repair-based Unfairness solves a MaxSAT problem on every evaluation, so
+                            this can take hours on a large dataset. Close this dialog to cancel —
+                            the measure results stay as they are.
+                          </p>
+                        )}
+                      </div>
+                    ) : explanationError ? (
+                      <p className="text-lg text-rose-300 whitespace-pre-wrap">{explanationError}</p>
+                    ) : explanation ? (
+                      <ExplanationView
+                        res={explanation}
+                        text={explanationText}
+                        isWriting={isWriting}
+                        writeError={writeError}
+                      />
+                    ) : null}
                   </div>
                 </div>
               </div>,
@@ -524,6 +686,61 @@ export default function InteractiveGraph({
             )
           : null
       )}
+    </div>
+  );
+}
+
+/**
+ * Renders a finished DPXPlain explanation: the written paragraph, and nothing
+ * else.
+ *
+ * The released numbers behind it -- the predicates, their influence intervals,
+ * the group means, the budget split -- are all still on the result object and
+ * all still in `res.report`, which is what the writer was given. They are no
+ * longer put on screen: the dialog is for the answer, not the working.
+ *
+ * The fallback matters because the written paragraph is not optional and can
+ * still fail (no key, no network, a rewrite that invented a number). Rather
+ * than an empty dialog, it falls back to the verdict the backend computed
+ * locally, which is the same two conclusions in blunter words.
+ */
+function ExplanationView({
+  res,
+  text,
+  isWriting,
+  writeError,
+}: {
+  res: DpExplanation;
+  text: string | null;
+  isWriting: boolean;
+  writeError: string;
+}) {
+  const body = 'text-base md:text-lg text-white/90 leading-relaxed whitespace-pre-wrap';
+
+  if (isWriting) {
+    return <p className="text-base text-white/55">Writing the explanation\u2026</p>;
+  }
+  if (text) {
+    return <p className={body}>{text}</p>;
+  }
+
+  const gapLine =
+    res.verdict?.gapLine ??
+    (res.questionHolds
+      ? 'The ordering you see is real, not an artefact of the noise.'
+      : 'The ordering you see could be the noise alone.');
+  const causeLine =
+    res.verdict?.causeLine ??
+    (res.rows.some((r) => r.relInfluenceCI && r.relInfluenceCI[0] > 0)
+      ? 'Part of the gap is explained by the attributes measured.'
+      : 'Nothing here explains the gap at this budget.');
+
+  return (
+    <div>
+      {writeError && <p className="mb-3 text-base text-amber-200/80">{writeError}</p>}
+      <p className={body}>
+        {gapLine} {causeLine}
+      </p>
     </div>
   );
 }

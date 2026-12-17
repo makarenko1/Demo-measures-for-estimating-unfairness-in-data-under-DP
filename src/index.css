@@ -145,6 +145,93 @@
     border-left: 0;
     transform: rotate(45deg);
   }
+  /* Radio variants of .cool-check / .cool-check-models, for the measure and
+     model selectors. Only one measure and one model run at a time, so these
+     have to read as mutually exclusive at a glance: round, filled dot. */
+  .cool-radio,
+  .cool-radio-models {
+    appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 9999px;
+    border: 1px solid rgba(255,255,255,0.30);
+    background: rgba(255,255,255,0.06);
+    position: relative;
+    cursor: pointer;
+    transition: transform 120ms ease, background 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+    flex: 0 0 auto;
+  }
+  .cool-radio:hover,
+  .cool-radio-models:hover {
+    transform: translateY(-0.5px);
+    border-color: rgba(255,255,255,0.45);
+  }
+  .cool-radio:focus { outline: none; box-shadow: 0 0 0 3px rgba(34,211,238,0.20); }
+  .cool-radio-models:focus { outline: none; box-shadow: 0 0 0 3px rgba(34,197,94,0.20); }
+  .cool-radio:checked {
+    border-color: rgba(255,255,255,0.55);
+    background: linear-gradient(135deg, rgba(255,79,216,0.95), rgba(168,85,247,0.85), rgba(34,211,238,0.75));
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.12), 0 10px 26px rgba(255,79,216,0.18);
+  }
+  .cool-radio-models:checked {
+    border-color: rgba(255,255,255,0.55);
+    background: linear-gradient(135deg, rgba(34,197,94,0.95), rgba(34,197,94,0.85), rgba(234,88,12,0.75));
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.12), 0 10px 26px rgba(34,197,94,0.18);
+  }
+  .cool-radio:checked::after,
+  .cool-radio-models:checked::after {
+    content: '';
+    position: absolute;
+    left: 5px;
+    top: 5px;
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background: rgba(10, 13, 20, 0.95);
+  }
+  /* Selector rows. The selected state needs a real tint on the light theme:
+     bg-white/10 over a white card is invisible, which left the chosen measure
+     indistinguishable from the other three. */
+  .selector-row {
+    @apply flex items-start gap-3 rounded-2xl border px-4 py-3 cursor-pointer transition-colors;
+  }
+  .selector-row-idle { @apply border-white/10 bg-slate-900/5; }
+  .selector-row-idle:hover { @apply bg-white/5; }
+  .selector-row-active { @apply border-white/25 bg-white/10; }
+
+  /* Privacy-budget slider. The default control is a hairline track with a tiny
+     platform thumb; this gives it the same rounded, tinted vocabulary as the
+     rest of the panel, and fills the track up to the thumb so the position
+     reads at a glance. */
+  .eps-slider {
+    appearance: none;
+    height: 10px;
+    border-radius: 9999px;
+    background: rgba(255,255,255,0.12);
+    cursor: pointer;
+    outline: none;
+  }
+  .eps-slider::-webkit-slider-thumb {
+    appearance: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    background: linear-gradient(135deg, #ff4fd8, #a855f7 55%, #22d3ee);
+    border: 2px solid rgba(255,255,255,0.85);
+    box-shadow: 0 2px 10px rgba(168,85,247,0.45);
+    transition: transform 120ms ease;
+  }
+  .eps-slider::-webkit-slider-thumb:hover { transform: scale(1.08); }
+  .eps-slider::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    background: linear-gradient(135deg, #ff4fd8, #a855f7 55%, #22d3ee);
+    border: 2px solid rgba(255,255,255,0.85);
+    box-shadow: 0 2px 10px rgba(168,85,247,0.45);
+  }
+  .eps-slider:focus-visible { box-shadow: 0 0 0 3px rgba(168,85,247,0.35); }
+
   .pill {
     @apply inline-flex items-center gap-2 rounded-full px-3 py-1 text-lg font-normal border border-white/10 bg-white/5 text-white;
   }
@@ -314,6 +401,38 @@
   .theme-light .cool-check:checked {
     border-color: rgba(15, 23, 42, 0.55) !important;
   }
+
+  /* The radio variants need the same treatment as .cool-check: their base
+     border is white at 30%, which on the light theme's white rows made every
+     *unselected* radio invisible. Scoped to :not(:checked) so it cannot clobber
+     the gradient the checked state paints. */
+  .theme-light .cool-radio:not(:checked),
+  .theme-light .cool-radio-models:not(:checked) {
+    border-color: rgba(15, 23, 42, 0.35) !important;
+    background: rgba(15, 23, 42, 0.04) !important;
+  }
+  .theme-light .cool-radio:not(:checked):hover,
+  .theme-light .cool-radio-models:not(:checked):hover {
+    border-color: rgba(15, 23, 42, 0.45) !important;
+  }
+  .theme-light .cool-radio:checked,
+  .theme-light .cool-radio-models:checked {
+    border-color: rgba(15, 23, 42, 0.55) !important;
+  }
+  .theme-light .selector-row-idle {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.12) !important;
+  }
+  .theme-light .selector-row-idle:hover { background: rgba(15, 23, 42, 0.035); }
+  .theme-light .selector-row-active {
+    background: rgba(99, 102, 241, 0.10);
+    border-color: rgba(99, 102, 241, 0.45) !important;
+  }
+  .theme-light .selector-row-active.selector-row-models {
+    background: rgba(34, 197, 94, 0.10);
+    border-color: rgba(34, 197, 94, 0.45) !important;
+  }
+  .theme-light .eps-slider { background: rgba(15, 23, 42, 0.14); }
 
   /* Any components using border-white/* utilities */
   .theme-light .border-white\/10,

@@ -25,6 +25,7 @@ Features:
 
 import time
 import gc
+import threading
 from itertools import combinations
 from typing import Callable, Optional
 
@@ -32,6 +33,19 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import LabelEncoder
 from z3 import Bool, Or, Not, Optimize, sat, set_param
+
+# Z3's Python bindings put every Optimize() and Bool() built without an explicit
+# Context into one process-wide default context, and that context is not safe to
+# use from two threads at once -- doing so aborts the interpreter outright with
+# "ASSERTION VIOLATION ... UNEXPECTED CODE WAS REACHED", taking the server down
+# rather than raising.
+#
+# The server now has two callers that can be solving at the same time: /api/run
+# streaming a repair measure, and /api/explain re-evaluating that measure once
+# per explanation predicate. Both reach Z3 only through _repair_for_df, so one
+# lock there serializes all of it. Solving is CPU-bound anyway, so this costs no
+# real throughput; it only stops the two from interleaving inside Z3.
+_Z3_LOCK = threading.Lock()
 
 
 class ProxyRepairMaxSat:
@@ -300,6 +314,16 @@ class ProxyRepairMaxSat:
         if not D:
             return 0
 
+        with _Z3_LOCK:
+            return self._solve_locked(D, admissible_col, soft_clauses_percentage)
+
+    def _solve_locked(self, D, admissible_col, soft_clauses_percentage: float) -> int:
+        """The Z3 half of _repair_for_df. Call only while holding _Z3_LOCK.
+
+        Every argument is passed in rather than stashed on self: two threads
+        share one instance here, so instance state would race exactly where the
+        lock is meant to prevent racing.
+        """
         try:
             # Configure Z3 for better stability on Windows
             set_param('smt.random_seed', 0)

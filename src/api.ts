@@ -20,6 +20,32 @@ export const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8000'
  * @returns Parsed response JSON
  * @throws Error with helpful message if request fails
  */
+/**
+ * Turns a FastAPI error body into something worth showing a user.
+ *
+ * An HTTPException serialises as {"detail": "..."}; surfacing the raw body put
+ * the JSON braces straight into the explanation dialog and the readability-pass
+ * error line. Falls back to the body as-is when it is not that shape.
+ */
+async function errorText(res: Response): Promise<string> {
+  const body = await res.text().catch(() => '');
+  if (body) {
+    try {
+      const parsed = JSON.parse(body);
+      const detail = parsed?.detail;
+      if (typeof detail === 'string' && detail.trim()) return detail;
+      if (Array.isArray(detail)) {
+        // Pydantic validation errors arrive as a list of {loc, msg, ...}.
+        const msgs = detail.map((d: any) => d?.msg).filter((m: any) => typeof m === 'string');
+        if (msgs.length) return msgs.join('; ');
+      }
+    } catch {
+      // Not JSON -- fall through and use the body verbatim.
+    }
+  }
+  return body || `Backend error ${res.status} ${res.statusText}`;
+}
+
 async function postJson(path: string, payload: unknown, signal?: AbortSignal) {
   const url = `${API_BASE}${path}`;
 
@@ -42,8 +68,7 @@ async function postJson(path: string, payload: unknown, signal?: AbortSignal) {
   }
 
   if (!res.ok) {
-    const msg = await res.text().catch(() => '');
-    throw new Error(msg || `Backend error ${res.status} ${res.statusText}`);
+    throw new Error(await errorText(res));
   }
 
   return res.json();
@@ -261,25 +286,97 @@ export async function apiRunStreaming(
 }
 
 /**
- * Calls /api/explain endpoint to generate explanation for a histogram bar
- * 
- * Request payload should contain:
- * - title: Histogram title (required)
- * - labels: Array of category labels (required)
- * - values: Array of bar values (required)
- * - truth_values: Optional array of ground truth values (for admin mode)
- * - unfair_tuples: Optional array of problematic data records (for Gemini analysis)
- * - gemini_api_key: Optional Gemini API key (enables Gemini-powered explanations)
- * - criterion_description: Optional human-readable description of fairness criterion
- * 
- * When unfair_tuples and gemini_api_key are provided, explanation is generated
- * by analyzing patterns in the problematic tuples using Gemini.
- * 
- * @param payload - Explanation request with optional Gemini parameters
- * @returns Object with 'explanation' string property
+ * Streams a DPXPlain explanation from /api/explain.
+ *
+ * The backend emits newline-delimited JSON: `{progress:{done,total}}` objects
+ * while Phase 3 scores the candidate predicates (two measure evaluations each,
+ * which is slow for Repair-MaxSAT), then one `{result:...}` object carrying the
+ * explanation table. `onProgress` is called for each progress line.
+ *
+ * @returns the final explanation result object
  */
-export function apiExplain(payload: unknown) {
-  return postJson('/api/explain', payload);
+export async function apiExplainStreaming(
+  payload: unknown,
+  onProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal
+): Promise<any> {
+  const url = `${API_BASE}/api/explain`;
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch (e: any) {
+    if (signal?.aborted || e?.name === 'AbortError') throw e;
+    throw new Error(
+      `Failed to reach backend at ${url}. ` +
+        `Make sure it's running: uvicorn backend.main:app --reload --reload-dir backend --port 8000`
+    );
+  }
+
+  if (!res.ok) {
+    throw new Error(await errorText(res));
+  }
+
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('No response body');
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let result: any = null;
+
+  const handle = (line: string) => {
+    if (!line.trim()) return;
+    const obj: any = JSON.parse(line);
+    if (typeof obj?.error === 'string' && obj.error.trim()) throw new Error(obj.error);
+    if (obj?.progress && onProgress) onProgress(obj.progress.done, obj.progress.total);
+    if (obj?.result) result = obj.result;
+  };
+
+  try {
+    while (true) {
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (e: any) {
+        if (signal?.aborted || e?.name === 'AbortError') break;
+        throw e;
+      }
+      const { done, value } = chunk;
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      for (let i = 0; i < lines.length - 1; i++) handle(lines[i]);
+      buffer = lines[lines.length - 1];
+    }
+    if (buffer.trim()) handle(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+
+  // A user-initiated close aborts the stream mid-flight; that is not a failure,
+  // and reporting it as one raced the modal's own "cancelled" message.
+  if (!result) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    throw new Error('Explanation ended without producing a result.');
+  }
+  return result;
+}
+
+/**
+ * Asks /api/explain/text for the paragraph shown above a DPXPlain explanation.
+ *
+ * Called for every explanation, not on request: the paragraph is the explanation
+ * the reader sees, and the table is its supporting detail. The report sent here
+ * is already a differentially private release, so this is post-processing: it
+ * spends no privacy budget and discloses no record.
+ */
+export function apiWriteExplanation(report: string, signal?: AbortSignal) {
+  return postJson('/api/explain/text', { report }, signal) as Promise<{ explanation: string }>;
 }
 
 /**

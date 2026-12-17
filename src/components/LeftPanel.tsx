@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Upload, HelpCircle, ChevronDown, ChevronRight } from 'lucide-react';
+import { Plus, Upload, HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
-import InteractiveGraph, { BarGraphData, NOISY_HATCH } from './InteractiveGraph';
-import PrivacyAccuracyPanel from './PrivacyAccuracyPanel';
+import InteractiveGraph, { BarGraphData, DpExplanation, NOISY_HATCH } from './InteractiveGraph';
+import PrivacyAccuracyPanel, { measureColor } from './PrivacyAccuracyPanel';
 import { apiQuery } from '../api';
 
 export type UploadedDataset = {
@@ -17,19 +17,29 @@ export type CriteriaTriple = { a: string; b: string; c?: string };
 
 export type MeasureKey = 'mi_proxy_tvd' | 'repair_maxsat' | 'tuple_contribution' | 'mutual_information_baseline';
 
+/**
+ * The one place the privacy budget and the repetition count are set.
+ *
+ * Every differentially private step in the app draws from these: the measures,
+ * the models, the aggregate queries, and the DPXPlain explanations. Keeping a
+ * single epsilon on screen is what makes the privacy-accuracy trade-off legible
+ * -- with a budget per component, the curve shown beside a measure would be
+ * anchored to a number the user had to go hunting for.
+ */
+export type AppConfigState = {
+  epsilon: string; // validated positive
+  iterations: string; // DP repetitions to average over (default 5)
+};
+
 export type MeasureConfigState = {
-  enabled: Record<MeasureKey, boolean>;
-  epsilon: Record<MeasureKey, string>; // validated 0..10
-  iterations: Record<MeasureKey, string>; // DP repetitions to average over (default 5)
+  selected: MeasureKey; // exactly one measure runs at a time
   tupleK: number;
 };
 
 export type ModelKey = 'random_forest' | 'neural_network';
 
 export type ModelConfigState = {
-  enabled: Record<ModelKey, boolean>;
-  epsilon: Record<ModelKey, string>; // validated 0..10
-  iterations: Record<ModelKey, string>; // DP repetitions to average over (default 5)
+  selected: ModelKey; // exactly one model runs at a time
 };
 
 function parseCsvLine(line: string): string[] {
@@ -121,89 +131,207 @@ function formatCriteriaList(items: CriteriaTriple[]): string {
   return items.map((t) => (t.c ? `"${t.a}" independent of "${t.b}", given "${t.c}"` : `"${t.a}" independent of "${t.b}"`)).join(' ; ');
 }
 
-function MeasureRow({
-  label,
-  description,
-  enabled,
-  onEnabledChange,
-  isModel,
+/** The measures, with the text that used to live in each row's own tooltip. */
+const MEASURE_OPTIONS: Array<{ key: MeasureKey; label: string; description: string }> = [
+  {
+    key: 'mutual_information_baseline',
+    label: 'Mutual Information (baseline)',
+    description:
+      'Mutual information between the criteria attributes, reported with Laplace noise for ' +
+      'differential privacy. In admin mode the non-private value is shown beside it as a reference.',
+  },
+  {
+    key: 'mi_proxy_tvd',
+    label: 'TVD-based Unfairness',
+    description:
+      'Estimates dependence between the protected attribute and the outcome through a proxy ' +
+      'mutual information measure, in a TVD-based formulation.',
+  },
+  {
+    key: 'repair_maxsat',
+    label: 'Repair-based Unfairness',
+    description:
+      'Approximates unfairness by the cost of repairing the data, formulated as a MaxSAT ' +
+      'optimisation. Much slower than the others: a MaxSAT solve per evaluation.',
+  },
+  {
+    key: 'tuple_contribution',
+    label: 'Contribution-based Unfairness',
+    description:
+      'Ranks tuples by their contribution to the unfairness and estimates the measure from the ' +
+      'top-k most influential ones.',
+  },
+];
+
+/** The models, likewise. */
+const MODEL_OPTIONS: Array<{ key: ModelKey; label: string; description: string }> = [
+  {
+    key: 'random_forest',
+    label: 'Random Forest Model',
+    description:
+      'A tree-based classifier that handles tabular features well. We train it and measure how ' +
+      'much the predicted positive rate differs between protected groups. Larger gaps are ' +
+      'stronger evidence of unfairness under the selected criteria.',
+  },
+  {
+    key: 'neural_network',
+    label: 'Neural Network Model',
+    description:
+      'A small feed-forward model trained with DP-SGD, which can capture non-linear relationships. ' +
+      'Running it after the Random Forest shows whether the signal holds across model families.',
+  },
+];
+
+/**
+ * The measure / model picker.
+ *
+ * Four radio rows, each carrying its own help icon, spent a screenful on a
+ * choice of one. A select states the same thing in one line, and the four
+ * descriptions collapse into a single tooltip for the category -- which also
+ * reads better, because the options are only really meaningful next to each
+ * other.
+ */
+/** Everything the estimates can be checked against: the two models, and the
+ *  aggregate queries that were a tab of their own until they became a third
+ *  way of verifying the same thing. */
+type VerifyKey = ModelKey | 'queries';
+const VERIFY_OPTIONS: Array<{ key: VerifyKey; label: string; description: string }> = [
+  ...MODEL_OPTIONS,
+  {
+    key: 'queries',
+    label: 'Aggregate Queries',
+    description:
+      'Aggregate queries derived from the first criterion of each set, run under the same ' +
+      'privacy budget. Execute them to see how the released answers differ between the two sets.',
+  },
+];
+
+/**
+ * The measure / model picker, as a segmented control.
+ *
+ * A column of radio rows spent five lines and most of the panel's width on a
+ * choice of one, and the width went to whitespace. A segment row uses the same
+ * width to show every option at once, on one line, in the pattern the Aggregate
+ * Queries tab already uses for Average/Median.
+ *
+ * Segments carry the short name; the full name and the explanation live in the
+ * one help icon beside the control, which shows whichever option is selected --
+ * so the explanations stay separate, one per option.
+ */
+function SelectorSegments<T extends string>({
+  value,
+  onChange,
+  options,
+  isLight,
+  ariaLabel,
+  colClass = 'auto-cols-fr',
+  evenly = false,
 }: {
-  label: string;
-  description: string;
-  enabled: boolean;
-  onEnabledChange: (v: boolean) => void;
-  isModel?: boolean;
+  value: T;
+  onChange: (v: T) => void;
+  options: Array<{ key: T; label: string; description: string }>;
+  isLight: boolean;
+  ariaLabel: string;
+  /** Grid auto-column class. Capping the column makes a long label wrap instead
+   *  of setting the whole group's width; pass a literal Tailwind class so the
+   *  JIT can see it. Ignored when `evenly` is set. */
+  colClass?: string;
+  /** Let each button take its own width and spread them across the row, rather
+   *  than forcing one width on all of them. Buttons still share a height,
+   *  because the row stretches them. */
+  evenly?: boolean;
 }) {
+  // Separate outlined buttons on the card's own background, rather than tiles in
+  // a shared trough: the gaps between them are the card showing through. The
+  // selected one fills with the same grey the selected tab uses. The two still
+  // read apart because the shapes differ -- the tabs are one continuous bar with
+  // an underline, these are discrete boxes with space between them.
+  const outline = isLight ? 'border-slate-300' : 'border-white/20';
+  const active = isLight
+    ? 'bg-slate-900/[0.08] text-slate-900'
+    : 'bg-white/10 text-white';
+  const idle = isLight
+    ? 'bg-transparent text-slate-600 hover:bg-slate-900/[0.03] hover:text-slate-900'
+    : 'bg-transparent text-white/60 hover:bg-white/5 hover:text-white/90';
   return (
-    <div className="flex items-start justify-between gap-3">
-      <label className="flex items-start gap-3">
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={(e) => onEnabledChange(e.target.checked)}
-          className={`mt-1 ${isModel ? 'cool-check-models' : 'cool-check'}`}
-        />
-        <span className="text-2xl font-semibold text-white flex items-center gap-2">
-          {label}
-          <Tooltip label={description}>
-            <HelpCircle className="w-6 h-6 text-white/45 hover:text-white/80" />
-          </Tooltip>
-        </span>
-      </label>
+    <div className="mt-4 flex justify-center">
+      <div
+        role="group"
+        aria-label={ariaLabel}
+        className={
+          evenly
+            ? 'flex w-full flex-wrap items-stretch justify-evenly gap-3'
+            : 'inline-grid grid-flow-col max-w-full gap-3 ' + colClass
+        }
+      >
+      {options.map((o) => (
+        <button
+          key={o.key}
+          type="button"
+          aria-pressed={value === o.key}
+          onClick={() => onChange(o.key)}
+          className={
+            'min-w-0 min-h-[78px] px-4 py-2 text-2xl font-semibold leading-tight rounded-2xl ' +
+            'border flex items-center justify-center transition-colors ' +
+            outline + ' ' +
+            (value === o.key ? active : idle)
+          }
+        >
+          <span className="flex items-center justify-center gap-4">
+            <span className="min-w-0 text-center">{o.label}</span>
+            {/* Its own icon with its own text, so the explanation for an option
+                you have not picked is still one hover away. */}
+            <Tooltip label={o.description}>
+              <HelpCircle className="w-6 h-6 shrink-0 opacity-60 hover:opacity-100" />
+            </Tooltip>
+          </span>
+        </button>
+      ))}
+      </div>
     </div>
   );
 }
 
-function EpsilonControl({
-  value,
-  onChange,
-  iterations,
-  onIterationsChange,
-  showIterations = false,
-  perIteration = false,
-  topRow,
+/**
+ * The centralized configuration panel: one privacy budget, one repetition count.
+ *
+ * Everything differentially private in the app spends from the epsilon set
+ * here -- the selected measure, the selected model, the aggregate queries, and
+ * the DPXPlain explanation. The iteration count only affects the parts whose
+ * spread has to be measured rather than derived; the measures' own error bars
+ * come from their sensitivity in closed form and are exact at one iteration.
+ */
+function ConfigPanel({
+  config,
+  setConfig,
+  tupleK,
+  onTupleKChange,
+  showTupleK,
 }: {
-  value: string;
-  onChange: (v: string) => void;
-  iterations?: string;
-  onIterationsChange?: (v: string) => void;
-  showIterations?: boolean;
-  perIteration?: boolean;
-  topRow?: React.ReactNode;
+  config: AppConfigState;
+  setConfig: (v: AppConfigState) => void;
+  tupleK: number;
+  onTupleKChange: (v: number) => void;
+  showTupleK: boolean;
 }) {
-  const lblCls = 'text-xl';
-  const inpCls = 'w-40 py-2 text-xl';
-  const epsTooltip =
-    'Privacy budget (ε) is a parameter in differential privacy that controls the trade-off between ' +
-    'privacy and accuracy. Smaller ε means stronger privacy protection, larger ε allows more accurate ' +
-    'computations.' +
-    (perIteration ? ' It is applied per iteration: the computation is repeated and the results averaged.' : '');
+  const inputCls =
+    'w-44 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white ' +
+    'placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl';
+
   return (
-    <div className="mt-3 pt-3 border-t border-white/10 space-y-1.5">
-      {topRow}
-      {showIterations && onIterationsChange && (
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-xl font-semibold text-white/65">Iterations</span>
-            <Tooltip label="Number of times the differentially-private computation is repeated. Results are averaged and their standard deviation across runs is reported.">
-              <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
-            </Tooltip>
-          </div>
-          <input
-            type="number"
-            min={1}
-            step={1}
-            placeholder="e.g., 5"
-            value={iterations ?? '5'}
-            onChange={(e) => onIterationsChange(e.target.value)}
-            className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
-          />
-        </div>
-      )}
+    <div className="mt-4 rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3 space-y-2">
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span className={`${lblCls} font-semibold text-white`}><span className="text-white/65">Privacy budget ε{perIteration ? ' (per iteration)' : ''}</span></span>
-          <Tooltip label={epsTooltip}>
+          <span className="text-2xl font-semibold text-white/65">Privacy budget ε</span>
+          <Tooltip
+            label={
+              'Privacy budget (ε) is the parameter in differential privacy that controls the ' +
+              'trade-off between privacy and accuracy. Smaller ε means stronger privacy and a ' +
+              'noisier result; larger ε means a more accurate result and weaker privacy. ' +
+              'Every private step in the app — the measure, the model, the aggregate queries ' +
+              'and the explanation — spends this budget, and it is applied per iteration.'
+            }
+          >
             <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
           </Tooltip>
         </div>
@@ -212,11 +340,47 @@ function EpsilonControl({
           min={0}
           step={0.1}
           placeholder="e.g., 1.0"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className={`${inpCls} px-3 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60`}
+          value={config.epsilon}
+          onChange={(e) => setConfig({ ...config, epsilon: e.target.value })}
+          className={inputCls}
         />
       </div>
+
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <span className="text-2xl font-semibold text-white/65">Iterations</span>
+          <Tooltip label="Number of times the differentially-private computation is repeated. Results are averaged, and for the models the standard deviation across runs is reported.">
+            <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
+          </Tooltip>
+        </div>
+        <input
+          type="number"
+          min={1}
+          step={1}
+          placeholder="e.g., 5"
+          value={config.iterations}
+          onChange={(e) => setConfig({ ...config, iterations: e.target.value })}
+          className={inputCls}
+        />
+      </div>
+
+      {showTupleK && (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-2xl font-semibold text-white/65">k value</span>
+            <Tooltip label="k is the number of top-contributing tuples used to approximate the Contribution-based measure (higher k uses more tuples, typically reducing variance but increasing computation).">
+              <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
+            </Tooltip>
+          </div>
+          <input
+            type="number"
+            min={1}
+            value={tupleK}
+            onChange={(e) => onTupleKChange(parseInt(e.target.value) || 1)}
+            className={inputCls}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -282,7 +446,8 @@ function buildAggregateQuery(
   }
   return (
     `SELECT ${prot}, ${fn}(${score}) AS ${alias}\n` +
-    `FROM ${table} GROUP BY ${prot};`
+    `FROM ${table}\n` +
+    `GROUP BY ${prot};`
   );
 }
 
@@ -329,6 +494,8 @@ export default function LeftPanel({
   setCriteria1,
   criteria2,
   setCriteria2,
+  config,
+  setConfig,
   measures,
   setMeasures,
   compareToTruth,
@@ -353,6 +520,8 @@ export default function LeftPanel({
   setCriteria1: (v: CriteriaTriple[]) => void;
   criteria2: CriteriaTriple[];
   setCriteria2: (v: CriteriaTriple[]) => void;
+  config: AppConfigState;
+  setConfig: (v: AppConfigState) => void;
   measures: MeasureConfigState;
   setMeasures: (v: MeasureConfigState) => void;
   compareToTruth: boolean;
@@ -369,7 +538,13 @@ export default function LeftPanel({
   runningMeasures: boolean;
   runningModels: boolean;
   results: { measures: any[]; models?: any[] } | null;
-  onRequestExplanation: (graphData: BarGraphData, title: string, barIndex: number) => Promise<string>;
+  onRequestExplanation: (
+    graphData: BarGraphData,
+    title: string,
+    barIndex: number,
+    onProgress?: (done: number, total: number) => void,
+    signal?: AbortSignal
+  ) => Promise<DpExplanation>;
 }) {
   const previewRef = useRef<HTMLDivElement | null>(null);
 
@@ -412,16 +587,13 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [openC1, setOpenC1] = useState(false);
   const [openC2, setOpenC2] = useState(false);
 
-  const [collapseMeasures, setCollapseMeasures] = useState(false);
-  const [collapseModels, setCollapseModels] = useState(false);
-  const [collapseQueries, setCollapseQueries] = useState(false);
-  const [modelsTab, setModelsTab] = useState<'ml_models' | 'aggregate_queries' | 'privacy_accuracy'>('ml_models');
+  const [modelsTab, setModelsTab] = useState<'ml_models' | 'aggregate_queries'>('ml_models');
   const tabBarRef = useRef<HTMLDivElement | null>(null);
   const pendingTabTopRef = useRef<number | null>(null);
 
   // Switch tabs while keeping the tab bar at the same viewport position, so the
   // screen doesn't jump when the (shorter/taller) other tab is rendered.
-  const switchModelsTab = (tab: 'ml_models' | 'aggregate_queries' | 'privacy_accuracy') => {
+  const switchModelsTab = (tab: 'ml_models' | 'aggregate_queries') => {
     if (tab === modelsTab) return;
     if (tabBarRef.current) {
       pendingTabTopRef.current = tabBarRef.current.getBoundingClientRect().top;
@@ -447,8 +619,6 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Aggregate Queries tab: per-query aggregate function choice and derived SQL.
   const [aggFn1, setAggFn1] = useState<'average' | 'median'>('average');
   const [aggFn2, setAggFn2] = useState<'average' | 'median'>('average');
-  const [queryEps1, setQueryEps1] = useState('1');
-  const [queryEps2, setQueryEps2] = useState('1');
   const [runningQueries, setRunningQueries] = useState(false);
   const queryAbortRef = useRef<AbortController | null>(null);
   const [queryResults, setQueryResults] = useState<{ q1: AggQueryResult | null; q2: AggQueryResult | null } | null>(null);
@@ -493,7 +663,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     setQueryResults(null);
     setQueryError(null);
-  }, [aggFn1, aggFn2, queryEps1, queryEps2, criteria1, criteria2, dataset]);
+  }, [aggFn1, aggFn2, config.epsilon, criteria1, criteria2, dataset]);
 
   const handleRunQueries = async () => {
     if (!dataset || runningQueries) return;
@@ -502,10 +672,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
     const controller = new AbortController();
     queryAbortRef.current = controller;
     try {
-      const eps1 = Number(queryEps1);
-      const eps2 = Number(queryEps2);
-      if (!Number.isFinite(eps1) || eps1 <= 0) throw new Error('Query 1: ε must be a positive number.');
-      if (!Number.isFinite(eps2) || eps2 <= 0) throw new Error('Query 2: ε must be a positive number.');
+      // Both queries run at the one central budget (see Configuration).
+      const eps = Number(config.epsilon);
+      if (!Number.isFinite(eps) || eps <= 0) throw new Error('ε must be a positive number.');
 
       const csv_text = await dataset.file.text();
       const payload = {
@@ -513,8 +682,8 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         dataset_filename: dataset.file.name,
         compare_to_truth: compareToTruth,
         queries: [
-          { criterion: criteria1[0], agg: aggFn1, epsilon: eps1 },
-          { criterion: criteria2[0], agg: aggFn2, epsilon: eps2 },
+          { criterion: criteria1[0], agg: aggFn1, epsilon: eps },
+          { criterion: criteria2[0], agg: aggFn2, epsilon: eps },
         ],
       };
       const res = (await apiQuery(payload, controller.signal)) as { results?: AggQueryResult[] };
@@ -545,6 +714,12 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
     try {
       const parsed = await parseCsv(file);
       setDataset(parsed); // overwrites old dataset
+
+      // Results belong to the dataset they were computed on. Keeping them would
+      // leave the previous file's histogram and trade-off curve on screen under
+      // the new file's name, and an explanation clicked from there would be run
+      // against whichever dataset the backend cached last.
+      onClearResults();
 
       // Reset criteria when dataset changes
       setCriteria1([]);
@@ -622,17 +797,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   setCriteria1([]);
                   setCriteria2([]);
                   setCompareToTruth(true);
-                  setMeasures({
-                    enabled: { mutual_information_baseline: true, mi_proxy_tvd: true, repair_maxsat: true, tuple_contribution: true },
-                    epsilon: { mutual_information_baseline: "1", mi_proxy_tvd: "1", repair_maxsat: "1", tuple_contribution: "1" },
-                    iterations: { mutual_information_baseline: "5", mi_proxy_tvd: "5", repair_maxsat: "5", tuple_contribution: "5" },
-                    tupleK: 200,
-                  });
-                  setModels({
-                    enabled: { random_forest: true, neural_network: true },
-                    epsilon: { random_forest: "1", neural_network: "1" },
-                    iterations: { random_forest: "5", neural_network: "5" },
-                  });
+                  setConfig({ epsilon: "1", iterations: "5" });
+                  setMeasures({ selected: 'mi_proxy_tvd', tupleK: 200 });
+                  setModels({ selected: 'random_forest' });
                   onClearResults();
                   setOpenC1(false);
                   setOpenC2(false);
@@ -693,7 +860,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         <div>
           <div className="flex items-center justify-between">
             <label className="label text-3xl font-extrabold text-white flex items-center gap-2">
-              Criteria Set 1
+              Unfairness criteria set 1
               <Tooltip
                 label={
                   'These are the independencies we wish to hold for the data to be considered fair. ' +
@@ -820,7 +987,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         <div>
           <div className="flex items-center justify-between">
             <label className="label text-3xl font-extrabold text-white flex items-center gap-2">
-              Criteria Set 2
+              Unfairness criteria set 2
               <Tooltip
                 label={
                   'These are the independencies we wish to hold for the data to be considered fair. ' +
@@ -944,6 +1111,26 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         </div>
       </div>
 
+      {/* Centralized configuration */}
+      <div className="mt-6">
+        <h3 className="text-3xl font-extrabold text-white">Configuration</h3>
+        <p className="mt-1 text-2xl text-white/90 section-instruction">
+          <span className="text-white/65">
+            Set the privacy budget and the number of iterations once. Everything below spends
+            them: the measure, the model, the aggregate queries and the explanations.
+          </span>
+        </p>
+        <ConfigPanel
+          config={config}
+          setConfig={setConfig}
+          tupleK={measures.tupleK}
+          onTupleKChange={(v) => setMeasures({ ...measures, tupleK: v })}
+          showTupleK={measures.selected === 'tuple_contribution'}
+        />
+      </div>
+
+      <div className="divider" />
+
       {/* Admin Mode */}
       <div className="mt-6">
         <h3 className="text-3xl font-extrabold text-white">Admin Mode</h3>
@@ -966,206 +1153,96 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
       {/* Measures */}
       <div className="mt-6">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h3 className="text-3xl font-extrabold text-white">Measure Estimation</h3>
-            <p className="mt-1 text-2xl text-white/90 section-instruction">
-              <span className="text-white/65">Choose one or more measures for estimating the unfairness.</span>
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setCollapseMeasures((v) => !v)}
-            aria-label={collapseMeasures ? 'Expand measure parameters' : 'Collapse measure parameters'}
-          >
-            {collapseMeasures ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-            <span className="text-2xl font-semibold">{collapseMeasures ? 'Expand' : 'Collapse'}</span>
-          </button>
+        <div>
+          <h3 className="text-3xl font-extrabold text-white">Measure Estimation</h3>
+          <p className="mt-1 text-2xl text-white/90 section-instruction">
+            <span className="text-white/65">Choose a measure for estimating the unfairness.</span>
+          </p>
         </div>
 
-        {!collapseMeasures && (
-          <div className="mt-4 space-y-2">
-          {/* Mutual Information Baseline */}
-          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
-            <MeasureRow
-              label="Mutual Information (baseline)"
-              description="Mutual information between the criteria attributes, reported with Laplace noise for differential privacy (ε controls the noise). In admin mode, we also show the non-private value as a reference baseline."
-              enabled={measures.enabled.mutual_information_baseline}
-              onEnabledChange={(v) =>
-                setMeasures({
-                  ...measures,
-                  enabled: { ...measures.enabled, mutual_information_baseline: v },
-                })
-              }
-            />
-            {measures.enabled.mutual_information_baseline && (
-              <EpsilonControl
-                value={measures.epsilon.mutual_information_baseline}
-                onChange={(v) =>
-                  setMeasures({
-                    ...measures,
-                    epsilon: { ...measures.epsilon, mutual_information_baseline: v },
-                  })
-                }
-                iterations={measures.iterations.mutual_information_baseline}
-                onIterationsChange={(v) =>
-                  setMeasures({
-                    ...measures,
-                    iterations: { ...measures.iterations, mutual_information_baseline: v },
-                  })
-                }
-                showIterations={compareToTruth}
-                perIteration
-              />
-            )}
-          </div>
-
-          {/* MI Proxy */}
-          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
-            <MeasureRow
-              label="TVD-based Unfairness"
-              description="Estimates dependence between protected attribute and outcome via a proxy mutual information measure, using TVD-based formulation."
-              enabled={measures.enabled.mi_proxy_tvd}
-              onEnabledChange={(v) => setMeasures({ ...measures, enabled: { ...measures.enabled, mi_proxy_tvd: v } })}
-            />
-            {measures.enabled.mi_proxy_tvd && (
-              <EpsilonControl
-                value={measures.epsilon.mi_proxy_tvd}
-                onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, mi_proxy_tvd: v } })}
-                iterations={measures.iterations.mi_proxy_tvd}
-                onIterationsChange={(v) => setMeasures({ ...measures, iterations: { ...measures.iterations, mi_proxy_tvd: v } })}
-                showIterations={compareToTruth}
-                perIteration
-              />
-            )}
-          </div>
-
-          {/* Repair MaxSAT */}
-          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
-            <MeasureRow
-              label="Repair-based Unfairness"
-              description="Approximates unfairness via data repair formulated as a MaxSAT optimization problem (proxy repair)."
-              enabled={measures.enabled.repair_maxsat}
-              onEnabledChange={(v) => setMeasures({ ...measures, enabled: { ...measures.enabled, repair_maxsat: v } })}
-            />
-            {measures.enabled.repair_maxsat && (
-              <EpsilonControl
-                value={measures.epsilon.repair_maxsat}
-                onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, repair_maxsat: v } })}
-                iterations={measures.iterations.repair_maxsat}
-                onIterationsChange={(v) => setMeasures({ ...measures, iterations: { ...measures.iterations, repair_maxsat: v } })}
-                showIterations={compareToTruth}
-                perIteration
-              />
-            )}
-          </div>
-
-          {/* Tuple Contribution */}
-          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
-            <MeasureRow
-              label="Contribution-based Unfairness"
-              description="Ranks tuples by their contribution to unfairness and estimates the measure from the top-k influential tuples."
-              enabled={measures.enabled.tuple_contribution}
-              onEnabledChange={(v) =>
-                setMeasures({
-                  ...measures,
-                  enabled: { ...measures.enabled, tuple_contribution: v },
-                })
-              }
-            />
-
-            {measures.enabled.tuple_contribution && (
-              <EpsilonControl
-                value={measures.epsilon.tuple_contribution}
-                onChange={(v) => setMeasures({ ...measures, epsilon: { ...measures.epsilon, tuple_contribution: v } })}
-                iterations={measures.iterations.tuple_contribution}
-                onIterationsChange={(v) => setMeasures({ ...measures, iterations: { ...measures.iterations, tuple_contribution: v } })}
-                showIterations={compareToTruth}
-                perIteration
-                topRow={
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xl font-semibold text-white/65">k value</span>
-                      <Tooltip label="k is the number of top-contributing tuples used to approximate the measure (higher k uses more tuples, typically reducing variance but increasing computation).">
-                        <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
-                      </Tooltip>
-                    </div>
-                    <input
-                      type="number"
-                      value={measures.tupleK}
-                      onChange={(e) => setMeasures({ ...measures, tupleK: parseInt(e.target.value) || 1 })}
-                      min={1}
-                      className="w-40 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl"
-                    />
-                  </div>
-                }
-              />
-            )}
-          </div>
-          </div>
-        )}
+        <SelectorSegments
+          colClass="auto-cols-[18rem]"
+          isLight={isLight}
+          ariaLabel="Measure for estimating the unfairness"
+          value={measures.selected}
+          onChange={(v) => setMeasures({ ...measures, selected: v })}
+          options={MEASURE_OPTIONS}
+        />
       </div>
 
       {/* Run Measures button */}
-      {!collapseMeasures && (
+      {(
         <div className="mt-6">
           <button
             type="button"
             className="btn-run w-full"
             disabled={(!canRunMeasures && !runningMeasures) || false}
             onClick={runningMeasures ? onStopMeasures : onRunMeasures}
-            title={!canRunMeasures && !runningMeasures ? 'Upload dataset, add criteria, and enable at least one measure' : undefined}
+            title={!canRunMeasures && !runningMeasures ? 'Upload a dataset and add at least one criterion to each set' : undefined}
           >
             <PlayIcon spinning={runningMeasures} />
             {runningMeasures ? 'Stop Measures' : 'Run Measures'}
           </button>
           {!canRunMeasures && !runningMeasures && (
             <p className="mt-2 text-base text-white/55">
-              Tip: upload a CSV, add at least one criterion to each set, and enable at least one measure.
+              Tip: upload a CSV and add at least one criterion to each set.
             </p>
           )}
         </div>
       )}
 
-      {/* Measures Results */}
+      {/* Measures Results -- the selected measure's histogram beside its own
+          privacy-accuracy curve. The curve used to live in a tab of its own;
+          with one measure running at a time it belongs next to the result it
+          describes, so the score and the budget that bought it are read
+          together. */}
       {results && results.measures.length > 0 && (
         <div className="mt-6">
-          {/* Keep all selected measure histograms on a single row. */}
-          {/* Cards flex to fill available width; on narrow viewports, allow horizontal scroll. */}
-          <div className="mt-4 flex flex-nowrap items-stretch gap-2 overflow-x-auto">
-            {[...results.measures]
-              .sort((a, b) => measureOrderIndex(a.measureKey) - measureOrderIndex(b.measureKey))
-              .map((m) => (
-              <div key={m.measureKey} className="flex-1 basis-0 min-w-[260px]">
-                <InteractiveGraph
-                  title={m.title}
-                  data={m.main}
-                  showGroundTruth={compareToTruth}
-                  onRequestExplanation={onRequestExplanation}
-                  interactive={m.measureKey === "repair_maxsat" && !dataset?.file.name.toLowerCase().includes("healthcare")}
-                  suppressLegend={true}
-                  compactLabels={m.measureKey === "repair_maxsat"}
-                  criteriaPopovers={{
-                    'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
-                    'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
-                  }}
-                />
-              </div>
-            ))}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch">
+            <div className="flex flex-col">
+              {[...results.measures]
+                .sort((a, b) => measureOrderIndex(a.measureKey) - measureOrderIndex(b.measureKey))
+                .map((m) => (
+                  <InteractiveGraph
+                    key={m.measureKey}
+                    title={m.title}
+                    data={m.main}
+                    showGroundTruth={compareToTruth}
+                    onRequestExplanation={onRequestExplanation}
+                    interactive={m.measureKey === 'repair_maxsat' && !dataset?.file.name.toLowerCase().includes('healthcare')}
+                    suppressLegend={true}
+                    compactLabels={m.measureKey === 'repair_maxsat'}
+                    chartOffsetTop={28}
+                    criteriaPopovers={{
+                      'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
+                      'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
+                    }}
+                  />
+                ))}
+            </div>
+
+            <PrivacyAccuracyPanel
+              results={results}
+              fallbackEpsilon={config.epsilon}
+              compareToTruth={compareToTruth}
+              isLight={isLight}
+              hideLegend
+            />
           </div>
 
-          {/* Shared legend for measures (admin mode only) */}
-          {compareToTruth && (
-            <div className="mt-4 flex justify-center">
-              <div className="grid grid-cols-2 gap-y-2 gap-x-6">
-                <LegendItem colorClass="bg-sky-600/70" label="True (Criteria set 1)" />
-                <LegendItem colorClass="bg-sky-400/70" label="Noisy (Criteria set 1)" hatched />
-                <LegendItem colorClass="bg-fuchsia-600/70" label="True (Criteria set 2)" />
-                <LegendItem colorClass="bg-fuchsia-400/70" label="Noisy (Criteria set 2)" hatched />
-              </div>
-            </div>
-          )}
+          {/* One legend for both charts. They were each carrying their own, which
+              repeated "Criteria set 1/2" four times between them and padded the
+              shorter card with empty space to keep the two in line. */}
+          <SharedResultsLegend
+            isLight={isLight}
+            compareToTruth={compareToTruth}
+            measureKey={results.measures[0]?.measureKey}
+            runs={
+              results.measures[0]?.main?.measuredError
+                ? Math.max(1, Math.floor(Number(config.iterations)) || 1)
+                : 0
+            }
+          />
         </div>
       )}
 
@@ -1173,222 +1250,88 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
 
       {/* Models / Aggregate queries tabs */}
       <div className="mt-6">
-        {/* Tab bar */}
-        <div ref={tabBarRef} className="flex w-full gap-2 border-b border-white/10" role="tablist" aria-label="Analysis method">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={modelsTab === 'ml_models'}
-            className={`flex-1 basis-0 text-center px-4 py-2 text-2xl font-extrabold rounded-t-xl transition-colors ${
-              modelsTab === 'ml_models'
-                ? 'text-white bg-white/10 border-b-2 border-white'
-                : 'text-white/50 hover:text-white/80'
-            }`}
-            onClick={() => switchModelsTab('ml_models')}
-          >
-            Machine Learning Models
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={modelsTab === 'aggregate_queries'}
-            className={`flex-1 basis-0 text-center px-4 py-2 text-2xl font-extrabold rounded-t-xl transition-colors ${
-              modelsTab === 'aggregate_queries'
-                ? 'text-white bg-white/10 border-b-2 border-white'
-                : 'text-white/50 hover:text-white/80'
-            }`}
-            onClick={() => switchModelsTab('aggregate_queries')}
-          >
-            Aggregate Queries
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={modelsTab === 'privacy_accuracy'}
-            className={`flex-1 basis-0 text-center px-4 py-2 text-2xl font-extrabold rounded-t-xl transition-colors ${
-              modelsTab === 'privacy_accuracy'
-                ? 'text-white bg-white/10 border-b-2 border-white'
-                : 'text-white/50 hover:text-white/80'
-            }`}
-            onClick={() => switchModelsTab('privacy_accuracy')}
-          >
-            Privacy-Accuracy Trade-off
-          </button>
-        </div>
+        <h3 className="text-3xl font-extrabold text-white">Verification of Estimations</h3>
+        <p className="mt-1 text-2xl text-white/90 section-instruction">
+          <span className="text-white/65">
+            Choose a model or a query to verify unfairness with its bias.
+          </span>
+        </p>
 
-        {/* Both tab panels are stacked in one grid cell so the container is always as tall as
-            the taller panel — keeping the Run button at the same level when switching tabs. */}
-        <div className="grid grid-cols-1 mt-4">
-        {/* Machine Learning Models tab */}
-        <div
-          className={`col-start-1 row-start-1 ${modelsTab === 'ml_models' ? '' : 'invisible pointer-events-none'}`}
-          aria-hidden={modelsTab !== 'ml_models'}
-        >
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <p className="mt-1 text-2xl text-white/90"><span className="light-black"><span className="text-white/65">Choose models for comparing the unfairness in their results with the measures scores.</span></span></p>
-          </div>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setCollapseModels((v) => !v)}
-            aria-label={collapseModels ? 'Expand model parameters' : 'Collapse model parameters'}
-          >
-            {collapseModels ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-            <span className="text-2xl font-semibold">{collapseModels ? 'Expand' : 'Collapse'}</span>
-          </button>
-        </div>
-
-        {!collapseModels && (
-          <div className="mt-4 space-y-2">
-          {/* Random Forest */}
-          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
-            <MeasureRow
-              label="Random Forest"
-              description="A tree-based classifier that handles tabular features well. We train it and measure how much the predicted positive rate differs between protected groups, optionally within each admissible group. Larger gaps indicate stronger evidence of unfairness under the selected criteria."
-              enabled={models.enabled.random_forest}
-              onEnabledChange={(v) =>
-                setModels({
-                  ...models,
-                  enabled: { ...models.enabled, random_forest: v },
-                })
-              }
-              isModel={true}
-            />
-            {models.enabled.random_forest && (
-              <EpsilonControl
-                value={models.epsilon.random_forest}
-                onChange={(v) => setModels({ ...models, epsilon: { ...models.epsilon, random_forest: v } })}
-                iterations={models.iterations.random_forest}
-                onIterationsChange={(v) => setModels({ ...models, iterations: { ...models.iterations, random_forest: v } })}
-                showIterations={compareToTruth}
-                perIteration
-              />
-            )}
-          </div>
-
-          {/* Neural Network */}
-          <div className="rounded-2xl border border-white/10 bg-slate-900/5 px-4 py-3">
-            <MeasureRow
-              label="Neural Network"
-              description="A small feed-forward model, trained with DP-SGD, which can capture non-linear relationships between attributes. If both Random Forest and Neural Network show large group gaps, the unfairness signal is more consistent across model families."
-              enabled={models.enabled.neural_network}
-              onEnabledChange={(v) =>
-                setModels({
-                  ...models,
-                  enabled: { ...models.enabled, neural_network: v },
-                })
-              }
-              isModel={true}
-            />
-            {models.enabled.neural_network && (
-              <EpsilonControl
-                value={models.epsilon.neural_network}
-                onChange={(v) => setModels({ ...models, epsilon: { ...models.epsilon, neural_network: v } })}
-                iterations={models.iterations.neural_network}
-                onIterationsChange={(v) => setModels({ ...models, iterations: { ...models.iterations, neural_network: v } })}
-                showIterations={compareToTruth}
-                perIteration
-              />
-            )}
-          </div>
-          </div>
-        )}
-        </div>
-
-        {/* Aggregate Queries tab */}
-        <div
-          className={`col-start-1 row-start-1 ${modelsTab === 'aggregate_queries' ? '' : 'invisible pointer-events-none'}`}
-          aria-hidden={modelsTab !== 'aggregate_queries'}
-        >
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <p className="mt-1 text-2xl text-white/90"><span className="text-white/65">Aggregate queries derived from the first criterion of each set. Execute the queries to see how the results differ.</span></p>
-          </div>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setCollapseQueries((v) => !v)}
-            aria-label={collapseQueries ? 'Expand query parameters' : 'Collapse query parameters'}
-          >
-            {collapseQueries ? <ChevronRight className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
-            <span className="text-2xl font-semibold">{collapseQueries ? 'Expand' : 'Collapse'}</span>
-          </button>
-        </div>
-
-        {!collapseQueries && (
-        <div className="mt-4">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-            <QueryWindow
-              title="Query 1"
-              query={aggregateQuery1}
-              agg={aggFn1}
-              onAggChange={setAggFn1}
-              epsilon={queryEps1}
-              onEpsilonChange={setQueryEps1}
-              attrs={queryAttrs1}
-              description={queryDesc1}
-              result={queryResults?.q1 ?? null}
-              compareToTruth={compareToTruth}
-              isLight={isLight}
-            />
-            <QueryWindow
-              title="Query 2"
-              query={aggregateQuery2}
-              agg={aggFn2}
-              onAggChange={setAggFn2}
-              epsilon={queryEps2}
-              onEpsilonChange={setQueryEps2}
-              attrs={queryAttrs2}
-              description={queryDesc2}
-              result={queryResults?.q2 ?? null}
-              compareToTruth={compareToTruth}
-              isLight={isLight}
-            />
-          </div>
-        </div>
-        )}
-        </div>
-
-        {/* Privacy-Accuracy Trade-off tab */}
-        <div
-          className={`col-start-1 row-start-1 ${modelsTab === 'privacy_accuracy' ? '' : 'invisible pointer-events-none'}`}
-          aria-hidden={modelsTab !== 'privacy_accuracy'}
-        >
-          <PrivacyAccuracyPanel
-            results={results}
-            measures={measures}
-            compareToTruth={compareToTruth}
+        {/* The queries used to be a tab beside the models. They are a third way
+            of checking the same estimate, so they are a third option in the same
+            picker; the tab bar is gone and the chosen panel opens underneath. */}
+        <div ref={tabBarRef}>
+          <SelectorSegments
+            evenly
             isLight={isLight}
+            ariaLabel="Verification method"
+            value={modelsTab === 'aggregate_queries' ? 'queries' : models.selected}
+            onChange={(v) => {
+              if (v === 'queries') {
+                switchModelsTab('aggregate_queries');
+              } else {
+                switchModelsTab('ml_models');
+                setModels({ ...models, selected: v as ModelKey });
+              }
+            }}
+            options={VERIFY_OPTIONS}
           />
         </div>
-        </div>
+
+        {modelsTab === 'aggregate_queries' && (
+          <div className="mt-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+              <QueryWindow
+                title="Query 1"
+                query={aggregateQuery1}
+                agg={aggFn1}
+                onAggChange={setAggFn1}
+                  attrs={queryAttrs1}
+                description={queryDesc1}
+                result={queryResults?.q1 ?? null}
+                compareToTruth={compareToTruth}
+                isLight={isLight}
+              />
+              <QueryWindow
+                title="Query 2"
+                query={aggregateQuery2}
+                agg={aggFn2}
+                onAggChange={setAggFn2}
+                  attrs={queryAttrs2}
+                description={queryDesc2}
+                result={queryResults?.q2 ?? null}
+                compareToTruth={compareToTruth}
+                isLight={isLight}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Run Models button (placed after the stacked panels so it sits at the same level
           as the Run Queries button when switching tabs). */}
-      {modelsTab === 'ml_models' && !collapseModels && (
+      {modelsTab === 'ml_models' && (
         <div className="mt-6">
           <button
             type="button"
             className="btn-run-models w-full"
             disabled={!canRunModels && !runningModels}
             onClick={runningModels ? onStopModels : onRunModels}
-            title={!canRunModels && !runningModels ? 'Upload dataset, add criteria, and enable at least one model' : undefined}
+            title={!canRunModels && !runningModels ? 'Upload a dataset and add at least one criterion to each set' : undefined}
           >
             <PlayIcon spinning={runningModels} />
             {runningModels ? 'Stop Models' : 'Run Models'}
           </button>
           {!canRunModels && !runningModels && (
             <p className="mt-2 text-base text-white/55">
-              Tip: upload a CSV, add at least one criterion to each set, and enable at least one model.
+              Tip: upload a CSV and add at least one criterion to each set.
             </p>
           )}
         </div>
       )}
 
       {/* Run Queries button (mirrors the Run Models placement/height). */}
-      {modelsTab === 'aggregate_queries' && !collapseQueries && (
+      {modelsTab === 'aggregate_queries' && (
         <div className="mt-6">
           <button
             type="button"
@@ -1414,12 +1357,10 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         <div className="mt-6">
           {/* Model histograms, styled exactly like measure histograms */}
           <div className="mt-4 flex flex-nowrap items-stretch gap-2 overflow-x-auto justify-center">
+            {/* One model at a time, so the card takes a fixed, readable width
+                rather than stretching across the panel. */}
             {results.models.map((modelBlock) => (
-              <div 
-                key={modelBlock.modelKey} 
-                className="flex-1 basis-0"
-                style={{ flex: results.measures && results.measures.length > 0 ? '0 0 calc(25% - 0.5rem)' : '1 1 0' }}
-              >
+              <div key={modelBlock.modelKey} className="w-full max-w-xl">
                 <InteractiveGraph
                   title={modelBlock.title}
                   data={modelBlock.data}
@@ -1431,22 +1372,22 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                     'Criteria set 1': (criteria1Text || '').replace(/\s*;\s*/g, '; '),
                     'Criteria set 2': (criteria2Text || '').replace(/\s*;\s*/g, '; '),
                   }}
+                  footer={
+                    compareToTruth ? (
+                      <div className="mt-auto pt-4 flex justify-center">
+                        <div className="grid grid-cols-2 gap-y-2 gap-x-6">
+                          <LegendItem colorClass="bg-emerald-600/70" label="True (Criteria set 1)" />
+                          <LegendItem colorClass="bg-emerald-400/70" label="Noisy (Criteria set 1)" hatched />
+                          <LegendItem colorClass="bg-orange-600/70" label="True (Criteria set 2)" />
+                          <LegendItem colorClass="bg-orange-400/70" label="Noisy (Criteria set 2)" hatched />
+                        </div>
+                      </div>
+                    ) : undefined
+                  }
                 />
               </div>
             ))}
           </div>
-
-          {/* Shared legend for models (admin mode only) */}
-          {compareToTruth && (
-            <div className="mt-4 flex justify-center">
-              <div className="grid grid-cols-2 gap-y-2 gap-x-6">
-                <LegendItem colorClass="bg-emerald-600/70" label="True (Criteria set 1)" />
-                <LegendItem colorClass="bg-emerald-400/70" label="Noisy (Criteria set 1)" hatched />
-                <LegendItem colorClass="bg-orange-600/70" label="True (Criteria set 2)" />
-                <LegendItem colorClass="bg-orange-400/70" label="Noisy (Criteria set 2)" hatched />
-              </div>
-            </div>
-          )}
         </div>
       )}
     </div>
@@ -1478,8 +1419,6 @@ function QueryWindow({
   query,
   agg,
   onAggChange,
-  epsilon,
-  onEpsilonChange,
   attrs,
   description,
   result,
@@ -1490,8 +1429,6 @@ function QueryWindow({
   query: string;
   agg: 'average' | 'median';
   onAggChange: (v: 'average' | 'median') => void;
-  epsilon: string;
-  onEpsilonChange: (v: string) => void;
   attrs: string[];
   description: string;
   result?: AggQueryResult | null;
@@ -1554,10 +1491,10 @@ function QueryWindow({
         </div>
       </div>
       {descNode}
-      {/* Fixed-height SQL box so the ε selector sits at the same level across query windows. */}
+      {/* Sized to its own query. */}
       {query ? (
         <pre
-          className="h-44 p-4 overflow-auto text-xl leading-relaxed font-mono text-white/90 whitespace-pre cursor-help"
+          className="min-h-[6rem] p-4 overflow-auto text-xl leading-snug font-mono text-white/90 whitespace-pre cursor-help"
           onMouseEnter={() => setDescHover(true)}
           onMouseLeave={() => setDescHover(false)}
           onMouseMove={(e) => setCursor({ x: e.clientX, y: e.clientY })}
@@ -1565,11 +1502,8 @@ function QueryWindow({
           <SqlHighlight code={query} attrs={attrs} />
         </pre>
       ) : (
-        <p className="h-44 p-4 text-xl text-white/65">Add a criterion to this set to generate a query.</p>
+        <p className="min-h-[6rem] p-4 text-xl text-white/65">Add a criterion to this set to generate a query.</p>
       )}
-      <div className="px-4 pb-3">
-        <EpsilonControl value={epsilon} onChange={onEpsilonChange} />
-      </div>
       {result && (
         <div className="border-t border-white/10 p-4 overflow-x-auto">
           <table className="text-xl text-white/90">
@@ -1608,6 +1542,101 @@ function PlayIcon({ spinning }: { spinning: boolean }) {
         <path d="M8 5v14l11-7L8 5z" fill="currentColor" opacity="0.95" />
       </svg>
     </span>
+  );
+}
+
+/**
+ * The one legend for the measure histogram and the trade-off curve together.
+ *
+ * Both charts answer the same question about the same two criteria sets, so the
+ * two legends they used to carry said "Criteria set 1" and "Criteria set 2"
+ * twice over between them, and the shorter card had to be padded with blank
+ * space to keep the pair level. One row under both says it once.
+ */
+function SharedResultsLegend({
+  isLight,
+  compareToTruth,
+  measureKey,
+  runs,
+}: {
+  isLight: boolean;
+  compareToTruth: boolean;
+  measureKey?: MeasureKey;
+  runs: number;
+}) {
+  const line = measureKey ? measureColor(measureKey, isLight) : (isLight ? '#334155' : '#cbd5e1');
+  const stroke = (dashed: boolean) => (
+    <svg width="20" height="20" aria-hidden>
+      <line
+        x1="0"
+        y1="10"
+        x2="20"
+        y2="10"
+        stroke={line}
+        strokeWidth={2.5}
+        strokeDasharray={dashed ? '7 5' : undefined}
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+  const item = (swatch: React.ReactNode, label: string) => (
+    <div className="flex items-center gap-2">
+      <span className="w-5 h-5 flex items-center justify-center shrink-0">{swatch}</span>
+      <span className="text-xl md:text-2xl text-white/85">{label}</span>
+    </div>
+  );
+  // Two fixed rows rather than one wrapping grid. The admin-only entries used
+  // to be mixed in with the rest, so turning admin mode off pulled three items
+  // out from the middle and reflowed everything -- including leaving "Measured"
+  // in a row whose other half had vanished. Row one is what is always on the
+  // charts; row two is what admin mode adds, and it disappears whole.
+  const always: React.ReactNode[] = [
+    item(
+      <span className="w-5 h-5 rounded bg-sky-400/70" style={{ backgroundImage: NOISY_HATCH }} />,
+      'Noisy (set 1)',
+    ),
+    item(
+      <span className="w-5 h-5 rounded bg-fuchsia-400/70" style={{ backgroundImage: NOISY_HATCH }} />,
+      'Noisy (set 2)',
+    ),
+    item(stroke(false), 'Error curve, set 1'),
+    item(stroke(true), 'Error curve, set 2'),
+    item(
+      <span className="block w-5 h-4 rounded" style={{ backgroundColor: line, opacity: 0.1 }} />,
+      '80% of noisy values',
+    ),
+  ];
+  const adminOnly: React.ReactNode[] = compareToTruth
+    ? [
+        item(<span className="w-5 h-5 rounded bg-sky-600/70" />, 'True (set 1)'),
+        item(<span className="w-5 h-5 rounded bg-fuchsia-600/70" />, 'True (set 2)'),
+        ...(runs > 0
+          ? [
+              item(
+                <svg width="20" height="20" aria-hidden>
+                  <line x1="10" y1="2" x2="10" y2="18" stroke={line} strokeWidth={2} opacity={0.75} />
+                  <circle cx="10" cy="10" r="5" fill={isLight ? '#ffffff' : '#0B1020'} stroke={line} strokeWidth={2.5} />
+                </svg>,
+                `Measured over ${runs} runs`,
+              ),
+            ]
+          : []),
+      ]
+    : [];
+
+  const row = (items: React.ReactNode[]) => (
+    <div className="flex flex-wrap items-center justify-center gap-x-8 gap-y-2">
+      {items.map((el, i) => (
+        <React.Fragment key={i}>{el}</React.Fragment>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className="mt-4 space-y-2">
+      {row(always)}
+      {adminOnly.length > 0 && row(adminOnly)}
+    </div>
   );
 }
 

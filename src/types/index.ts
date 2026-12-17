@@ -15,6 +15,11 @@ import type { MeasureKey } from "../components/LeftPanel";
 export type MeasureResult = {
   measureKey: MeasureKey;                    // Which measure was calculated
   title: string;                             // Display name (e.g., "TVD-based Unfairness")
+  // The budget this result was actually computed at, as reported by the backend.
+  // Not the epsilon currently in the Configuration panel: the user can edit that
+  // after a run, and both the trade-off curve and the explanation have to stay
+  // anchored to the run they describe. Optional for responses that predate it.
+  epsilon?: number;
   main: BarGraphData;                        // Histogram data for the measure
   verification: BarGraphData;                // Kept for backward compatibility
 };

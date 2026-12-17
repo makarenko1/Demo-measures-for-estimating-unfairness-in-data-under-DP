@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Optional
 import os
+import re
 import random
 import requests
 
@@ -463,3 +464,231 @@ def analyze_unfair_tuples(
 # Backward-compatible alias (some code paths might still call this)
 def analyze_unfair_tuples_gpt4(*args, **kwargs) -> str:
     return analyze_unfair_tuples(*args, **kwargs)
+
+
+
+# ---------------------------------------------------------------------------
+# Writing the explanation a reader is shown
+# ---------------------------------------------------------------------------
+
+_EXPLAIN_SYSTEM = (
+    "You explain differentially private fairness measurements in simple English. "
+    "Use short sentences. Avoid jargon. Output one paragraph. "
+    "Never invent data you were not given, and never describe individual records. "
+    "Be explicit when the privacy noise is too large to draw a conclusion. "
+    "You write for someone who knows their data by its attributes -- its column "
+    "names -- and knows nothing about how the measurement works, so you say whether "
+    "the data is unfair and which attribute that sits in, and nothing about the "
+    "method. You may say what the finding means for them; you may not add a number, "
+    "a cause, a mechanism, a recommendation, or any claim about the data that the "
+    "input does not already state."
+)
+
+
+_NUM_RE = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
+
+
+def _numbers_in(text: str) -> set:
+    """Every numeric literal in `text`, as floats rounded to kill formatting noise."""
+    out = set()
+    for tok in _NUM_RE.findall(text or ""):
+        try:
+            out.add(round(float(tok), 10))
+        except ValueError:
+            continue
+    return out
+
+
+def _invented_numbers(original: str, rewrite: str) -> list:
+    """Numbers the rewrite states that the original never did.
+
+    One-directional on purpose. Dropping a number is a readability choice ("the
+    top three predicates"); introducing one is a fabrication, and in a tool whose
+    whole subject is how much to trust a released number, a silently altered
+    digit is the worst thing this feature could do. Comparing parsed values
+    rather than strings means re-formatting -- 0.0149 as "0.0149", 95% as
+    "95 percent" -- does not trip the check.
+
+    It catches invented values, not misplaced ones: a rewrite that moves a real
+    number to the wrong sentence passes, because the value was in the original.
+    That is the weaker half of the problem and the prompt is what guards it; this
+    check exists for the half a prompt cannot guarantee.
+    """
+    before = _numbers_in(original)
+    return sorted(n for n in _numbers_in(rewrite) if n not in before)
+
+
+def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
+    """Turn a finished DPXPlain explanation into the paragraph the reader is shown.
+
+    NOT OPTIONAL. This runs on every explanation, and its output is what appears
+    at the top of the dialog; the DPXPlain table is printed under it as the
+    supporting detail. The paragraph therefore has to stand on its own, which is
+    why the prompt asks for a verdict-first summary rather than a re-wording.
+
+    FORMAT: one paragraph, three to five sentences, in the house style the Gemini
+    explanations used before DPXPlain -- simple English, short sentences, no
+    jargon, no headings or lists, and explicit wherever the privacy noise is too
+    large to conclude anything. It is a summary of the table below it, so it is
+    allowed -- expected -- to drop detail. What it may not do is drop a caveat
+    while keeping the claim it qualifies, which is why the prompt tells it to
+    drop a predicate rather than present a zero-spanning interval as established.
+    It is also told not to restate what the reader can already see on the chart;
+    repeating the two scores and the gap is what made earlier versions read as
+    though they had said nothing.
+
+    PRIVACY: the input is the output of the DPXPlain mechanisms -- noisy
+    influences, a confidence interval and the budget that bought them. It is a
+    differentially private release, so handing it to an LLM is post-processing
+    (Proposition 2.9 of the DPXPlain paper) and costs no further privacy budget.
+    No row, no raw attribute value frequency and no non-private measure value is
+    included in what is sent. That is what makes it safe to run unconditionally,
+    in admin mode or out of it: the explanation itself is computed locally under
+    DP, and only its published form ever reaches a third party.
+
+    CORRECTNESS: the result is checked for numbers the original did not contain,
+    and a rewrite that invents one is retried once and then refused. This is not
+    hypothetical -- the first model tried here turned a released score of 0.0015
+    into 0.0115 while claiming only to have re-worded the text. Because this step
+    is now mandatory, a refusal is not a dead end: the caller falls back to the
+    locally computed report, which is the same explanation without the prose.
+    """
+    key = _get_gemini_key(api_key)
+    if not key:
+        raise RuntimeError(
+            "Writing the explanation needs a Gemini API key: set GEMINI_API_KEY in "
+            "backend/.env (or as an environment variable) and restart the backend."
+        )
+
+    user_prompt = (
+        "Below is a differentially private analysis of unfairness in a dataset, produced by "
+        "the DPXPlain algorithm.\n\n"
+        "Write ONE paragraph of plain English, three or four sentences, for someone who has "
+        "not read any of this and does not know how it was computed. They know their data by "
+        "its ATTRIBUTES -- the column names -- and by nothing else. Your paragraph is the "
+        "whole explanation they get.\n\n"
+        "The WHAT WAS COMPARED block ends with a line that begins 'In plain words:'. That "
+        "sentence is the comparison already written for you, with the right direction and "
+        "the right wording. Open your paragraph with it as it stands. You may attach a "
+        "clause to it -- 'and this difference is real', 'but that could be the privacy noise "
+        "alone' -- but do not rephrase the comparison itself, do not reverse it, and do not "
+        "swap the attributes. In particular keep the phrase 'there is higher disparity'. "
+        "Never write 'criteria set 1' or 'criteria set 2', and never the bare form "
+        "'A vs B'.\n\n"
+        "Say this, and only this:\n"
+        "(a) that reading, together with whether the difference is real or could be the "
+        "privacy noise alone;\n"
+        "(b) how big that disparity actually is, in ONE sentence, from the HOW BIG THE "
+        "DISPARITY IS block. Use only the attribute your first sentence named as the higher "
+        "one, and give exactly three numbers and no more: its highest group's figure, its "
+        "lowest group's figure, and ONE expected-noise figure quoted beside them. Two "
+        "groups, not four -- the block lists several and you take the top and the bottom. Name which group "
+        "each figure belongs to -- '<attribute> = <value> is <figure>', never 'the highest "
+        "group is <figure>', which tells the reader nothing they can act on. Not a noise "
+        "figure per group, and not the second attribute's breakdown as well -- the reader "
+        "needs to see at a glance that the spread dwarfs the noise, or that it does not, "
+        "and a string of noise figures buries precisely that;\n"
+        "(b2) ONLY if the text contains a line beginning 'Admin check:' -- that is admin "
+        "mode, where the true, non-private figures are yours to use. Fold that one line "
+        "into your disparity sentence as a single clause, using its two figures and no "
+        "others. It is already written for you: do not hunt for other true values to "
+        "compare, do not write a second comparison, and do not give it a sentence of its "
+        "own. If there is no 'Admin check:' line, say nothing whatever about true values, "
+        "accuracy, or how close anything landed;\n"
+        "(c) the ONE attribute the VERDICT names as being behind it, and roughly how much of "
+        "the difference goes with it. Name exactly ONE attribute there. The VERDICT often "
+        "ends with a count of how many other predicates also cleared zero -- that trailing "
+        "sentence is bookkeeping, not an answer. Drop it, and never append 'and X and Y "
+        "also stand out' or 'alongside X and Y'. Carrying it over is not faithfulness, it "
+        "is the thing that makes the paragraph read like filler, and the runners-up are "
+        "gives the reader nothing to act on. Nothing is shown below your paragraph -- it is the "
+        "whole explanation -- so there is no list for them to fall back on, and that is a "
+        "reason to name the one attribute that matters, not to name four. "
+        "If the verdict names none, say plainly that nothing else in the data "
+        "accounts for the difference.\n\n"
+        "Then stop. Do not add a closing sentence summarising what the reader can now say; "
+        "they can read.\n\n"
+        "Write about attributes, in the words the dataset uses for them. The reader has never "
+        "heard of a predicate, a candidate, a confidence interval, a relative influence, a "
+        "rank, a top-k or a phase, and must not meet one here. The text below writes findings "
+        "as 'relationship = 0'; that is an attribute and one of its values, so write it as "
+        "'the relationship attribute, value 0' -- a plain apposition. Do not write 'where it "
+        "is 0' trailing at the end of a clause; it produces sentences that fall apart. Never print a pair of numbers in "
+        "brackets as an interval; where the text gives a range, say it in words, such as "
+        "'about half of the difference' or 'anywhere from a third of it to all of it'.\n\n"
+        "Rules:\n"
+        "1. Copy every number you keep digit for digit, from the text below and from "
+        "nowhere else. Any digits appearing in these instructions are placeholders in angle "
+        "brackets, never values to use. Do not add a number, round one, or recompute one. Dropping numbers is not only allowed, it is usually better. Your "
+        "output is checked against the original and rejected if it contains a number the "
+        "original does not.\n"
+        "2. Never contradict the VERDICT block and never soften it. If it names a cause, your "
+        "paragraph names that same attribute; if it says nothing explains the gap, your "
+        "paragraph says so and offers no cause at all. Never swap one of those for the "
+        "other.\n"
+        "3. Keep the uncertainty. If the analysis could not establish something, say so "
+        "plainly -- that is the finding, not a flaw to smooth over. Never present an "
+        "attribute the text marks as spanning zero, or as not established, as though it were "
+        "an established cause; leave it out instead.\n"
+        "4. Do not speculate about why an attribute is involved, do not suggest actions, and "
+        "attribute nothing to the data that the text below does not already say.\n"
+        "5. No preamble such as 'Here is the explanation', no headings, no bullet or numbered "
+        "lists. Start with the explanation itself.\n"
+        "6. Leave out everything about the method and the display. No count of how many "
+        "attributes or candidates were examined, no privacy budget or epsilon, no advice to "
+        "raise it or to use a larger dataset, no remark that an ordering is provisional or "
+        "that intervals overlap, no name of the measure, and no restating of the two "
+        "unfairness scores themselves or the size of the gap between them -- those are on "
+        "the chart in front of them. The per-group figures under HOW BIG THE DISPARITY IS "
+        "are a different thing and ARE wanted: they are nowhere on the screen. The reader wants "
+        "to know whether their data is unfair and where, not how the question was "
+        "answered.\n"
+        "6a. These words must not appear in your output in any form, even when the text "
+        "below uses them: predicate, candidate, interval, confidence interval, relative "
+        "influence, rank, top-k, phase, budget, epsilon, DPXPlain. The text says things like "
+        "'not one of the 3 predicates has an interval that stays above zero'; the way to "
+        "carry that across is 'nothing else in the data stands out as the source' -- full "
+        "stop, with no reason attached. Never follow it with 'because...', 'as...' or "
+        "'since...': do not explain WHY something could not be established. The reason is "
+        "always either a word on this list or a vague remark about the noise, and the "
+        "reader was promised an answer about their data, not an account of the method. "
+        "Quoting the expected noise as a figure, next to the disparity it should be compared "
+        "against, is a different matter and is wanted -- what is banned is offering the "
+        "noise as the reason a question could not be answered.\n"
+        "7. The two findings are separate: whether the difference is real, and whether any "
+        "attribute explains it. A real difference that nothing explains is an ordinary "
+        "outcome, not a contradiction -- write it as 'the difference is real, but nothing "
+        "else in the data stands out as its source'. Never write that the noise is too large "
+        "to draw a conclusion about the difference itself when the text says that difference "
+        "is real; that phrase belongs only to the search for a cause.\n\n"
+        "--- ANALYSIS ---\n"
+        f"{report_text}\n"
+        "--- END ---"
+    )
+
+    model = os.getenv("GEMINI_EXPLAIN_MODEL", "gemini-2.5-flash")
+    last_bad: list = []
+    # Three attempts, not two. Nearly every rejection is the model rounding a
+    # figure it was told to copy (an interval bound becoming "53.0%"), which a
+    # retry fixes; measured over 12 runs, one in twelve still needed a second
+    # retry. The strictness is the point and is unchanged -- only the number of
+    # chances to get it right.
+    for attempt in range(3):
+        prompt = user_prompt
+        if attempt:
+            prompt += (
+                "\n\nYour previous attempt was rejected: it contained "
+                f"{', '.join(str(n) for n in last_bad)}, which the explanation above does not. "
+                "Copy the numbers exactly this time."
+            )
+        out = _gemini_generate_text(
+            api_key=key, model=model, system_prompt=_EXPLAIN_SYSTEM, user_prompt=prompt
+        ).strip()
+        last_bad = _invented_numbers(report_text, out)
+        if not last_bad:
+            return out
+
+    raise RuntimeError(
+        "The written explanation was refused: it introduced numbers that are not in the "
+        f"computed explanation ({', '.join(str(n) for n in last_bad)})."
+    )

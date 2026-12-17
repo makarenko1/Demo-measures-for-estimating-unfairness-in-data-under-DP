@@ -18,18 +18,20 @@
  * 5. Handle explanation requests from histograms
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import LeftPanel, {
   MeasureKey,
   MeasureConfigState,
+  AppConfigState,
   UploadedDataset,
   CriteriaTriple,
   ModelConfigState,
 } from "./components/LeftPanel";
 import { BarGraphData } from "./components/InteractiveGraph";
 import ErrorModal from "./components/ErrorModal";
+import Logo from "./components/Logo";
 import { Results } from "./types";
-import { apiRunStreaming, apiExplain } from "./api";
+import { apiRunStreaming, apiExplainStreaming } from "./api";
 
 /**
  * Maps measure keys to user-friendly display titles
@@ -102,38 +104,23 @@ export default function App() {
   // Admin mode: when enabled, shows both noisy (with DP) and true (without DP) values
   const [compareToTruth, setCompareToTruth] = useState(true);
 
-  // Model configuration: which models to verify and their privacy budgets
-  const [models, setModels] = useState<ModelConfigState>({
-    enabled: { random_forest: true, neural_network: true },
-    // Default privacy budget (epsilon)
-    epsilon: { random_forest: "1", neural_network: "1" },
-    // Default number of DP repetitions to average over (std reported at the end)
-    iterations: { random_forest: "5", neural_network: "5" },
+  // The one privacy budget and repetition count. Every private step draws on
+  // these: the selected measure, the selected model, the aggregate queries, and
+  // the DPXPlain explanations.
+  const [config, setConfig] = useState<AppConfigState>({
+    epsilon: "1",
+    iterations: "5",
   });
 
-  // Measure configuration: which measures to calculate and their parameters
+  // Exactly one model is verified at a time.
+  const [models, setModels] = useState<ModelConfigState>({
+    selected: "random_forest",
+  });
+
+  // Exactly one measure is estimated at a time.
   const [measures, setMeasures] = useState<MeasureConfigState>({
-    enabled: {
-      mutual_information_baseline: true, // Optional MI baseline (reference)
-      mi_proxy_tvd: true,              // TVD-based unfairness measure
-      repair_maxsat: true,             // Repair-based unfairness measure (interactive)
-      tuple_contribution: true,        // Contribution-based unfairness measure
-    },
-    epsilon: {
-      // Default privacy budget (epsilon)
-      mutual_information_baseline: "1",
-      mi_proxy_tvd: "1",
-      repair_maxsat: "1",
-      tuple_contribution: "1",
-    },
-    iterations: {
-      // Default number of DP repetitions to average over (std reported at the end)
-      mutual_information_baseline: "5",
-      mi_proxy_tvd: "5",
-      repair_maxsat: "5",
-      tuple_contribution: "5",
-    },
-    tupleK: 200,                       // Number of top tuples for contribution measure
+    selected: "mi_proxy_tvd",
+    tupleK: 200, // Number of top tuples for the contribution measure
   });
 
   // Results from backend calculations
@@ -152,25 +139,11 @@ export default function App() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const modelsAbortRef = useRef<AbortController | null>(null);
 
-  // Memoized derived state: which measures are enabled
-  const enabledMeasureKeys = useMemo(() => {
-    return (Object.keys(measures.enabled) as MeasureKey[]).filter((k) => measures.enabled[k]);
-  }, [measures.enabled]);
-
-  // Memoized derived state: which models are enabled
-  const enabledModels = useMemo(() => {
-    return Object.entries(models.enabled)
-      .filter(([, v]) => v)
-      .map(([k]) => k as "random_forest" | "neural_network");
-  }, [models.enabled]);
-
-  // Check if we can run measures calculation
-  const canRunMeasures =
-    !!dataset && criteria1.length > 0 && criteria2.length > 0 && enabledMeasureKeys.length > 0;
+  // Check if we can run the measure calculation
+  const canRunMeasures = !!dataset && criteria1.length > 0 && criteria2.length > 0;
 
   // Check if we can run model verification
-  const canRunModels =
-    !!dataset && criteria1.length > 0 && criteria2.length > 0 && enabledModels.length > 0;
+  const canRunModels = !!dataset && criteria1.length > 0 && criteria2.length > 0;
 
   /**
    * Handles "Run Measures" button click
@@ -184,31 +157,21 @@ export default function App() {
     if (!dataset) throw new Error("Please upload a CSV dataset first.");
     if (criteria1.length === 0 || criteria2.length === 0)
       throw new Error("Please add at least one criterion to each set.");
-    if (enabledMeasureKeys.length === 0) throw new Error("Please enable at least one measure.");
 
-    // Validate eps per enabled measure
-    const eps: Record<MeasureKey, number> = {
-      mutual_information_baseline: 1,
-      mi_proxy_tvd: 1,
-      repair_maxsat: 1,
-      tuple_contribution: 1,
-    };
-    for (const k of enabledMeasureKeys) {
-      eps[k] = validateEpsilon(makeMeasureTitle(k), measures.epsilon[k]);
-    }
+    const key = measures.selected;
+    const eps = validateEpsilon(makeMeasureTitle(key), config.epsilon);
+    const iters = Math.floor(Number(config.iterations));
+    const iterations = Number.isFinite(iters) && iters >= 1 ? iters : 5;
 
-    if (
-      measures.enabled.tuple_contribution &&
-      (!Number.isFinite(measures.tupleK) || measures.tupleK < 1)
-    ) {
+    if (key === "tuple_contribution" && (!Number.isFinite(measures.tupleK) || measures.tupleK < 1)) {
       throw new Error("k value must be at least 1.");
     }
 
     setIsRunning((prev) => ({ ...prev, measures: true }));
-    
+
     // Create abort controller for this run
     abortControllerRef.current = new AbortController();
-    
+
     try {
       const csv_text = await dataset.file.text();
 
@@ -218,19 +181,18 @@ export default function App() {
         criteria2,
         compare_to_truth: compareToTruth,
         models: [], // no models for measures-only run
-        measures: enabledMeasureKeys.map((k) => {
-          const iters = Math.floor(Number(measures.iterations?.[k] ?? "5"));
-          return {
-            key: k,
-            epsilon: eps[k],
-            tuple_k: k === "tuple_contribution" ? measures.tupleK : undefined,
-            iterations: Number.isFinite(iters) && iters >= 1 ? iters : 5,
-          };
-        }),
+        measures: [
+          {
+            key,
+            epsilon: eps,
+            tuple_k: key === "tuple_contribution" ? measures.tupleK : undefined,
+            iterations,
+          },
+        ],
         dataset_filename: dataset.file.name,
       };
 
-      // Use streaming API to get updates as measures complete
+      // Use streaming API to get updates as the measure progresses
       await apiRunStreaming(
         payload,
         (partialResults: any) => {
@@ -273,17 +235,12 @@ export default function App() {
     if (!dataset) throw new Error("Please upload a CSV dataset first.");
     if (criteria1.length === 0 || criteria2.length === 0)
       throw new Error("Please add at least one criterion to each set.");
-    if (enabledModels.length === 0) throw new Error("Please enable at least one model.");
 
-    // Validate epsilon and iterations for each enabled model
-    const modelEps: Record<string, number> = {};
-    const modelIterations: Record<string, number> = {};
-    for (const modelKey of enabledModels) {
-      const label = modelKey === "random_forest" ? "Random Forest" : "Neural Network";
-      modelEps[modelKey] = validateEpsilon(label, models.epsilon[modelKey]);
-      const iters = Math.floor(Number(models.iterations?.[modelKey] ?? "5"));
-      modelIterations[modelKey] = Number.isFinite(iters) && iters >= 1 ? iters : 5;
-    }
+    const modelKey = models.selected;
+    const label = modelKey === "random_forest" ? "Random Forest" : "Neural Network";
+    const eps = validateEpsilon(label, config.epsilon);
+    const iters = Math.floor(Number(config.iterations));
+    const iterations = Number.isFinite(iters) && iters >= 1 ? iters : 5;
 
     setIsRunning((prev) => ({ ...prev, models: true }));
 
@@ -293,15 +250,14 @@ export default function App() {
     try {
       const csv_text = await dataset.file.text();
 
-      // Build API request with model configuration only
       const payload = {
         csv_text,
         criteria1,
         criteria2,
         compare_to_truth: compareToTruth,
-        models: enabledModels,
-        model_eps: modelEps,
-        model_iterations: modelIterations,
+        models: [modelKey],
+        model_eps: { [modelKey]: eps },
+        model_iterations: { [modelKey]: iterations },
         measures: [], // no measures for models-only run
         dataset_filename: dataset.file.name,
       };
@@ -339,113 +295,62 @@ export default function App() {
   };
 
   /**
-   * Handles explanation requests when user clicks on a histogram bar
-   * - Calls /api/explain endpoint with bar data
-   * - Returns explanation text for the modal
+   * Handles explanation requests when the user clicks a histogram.
+   *
+   * Runs adapted DPXPlain on the backend: Phase 2 reuses the released scores to
+   * say whether the gap on screen survives the DP noise, then Phase 3 spends the
+   * central budget to name the attribute values that drive it. Nothing about an
+   * individual record leaves the machine -- the only things released are the
+   * noisy influences, the rank bounds, and intervals around them.
+   *
+   * The bar that was clicked does not change the question: DPXPlain explains the
+   * *comparison* between the two criteria sets, so either half asks the same
+   * thing.
    */
   const handleRequestExplanation = async (
     graphData: BarGraphData,
     title: string,
-    barIndex: number
+    _barIndex: number,
+    onProgress?: (done: number, total: number) => void,
+    signal?: AbortSignal
   ) => {
-    const label = graphData.categories?.[barIndex] ?? `bar ${barIndex + 1}`;
-    const value = graphData.values?.[barIndex] ?? 0;
-    const truthValue =
-      compareToTruth && graphData.trueValues ? graphData.trueValues[barIndex] : undefined;
+    const values = graphData.values ?? [];
+    if (values.length < 2) {
+      throw new Error("Run the measure first \u2014 an explanation needs both released scores.");
+    }
 
-    // Prepare explanation request payload
+    // Explain the result that is on screen, not whatever the selector happens to
+    // say now. The two drift apart the moment the user picks a different measure
+    // or edits \u03b5 without re-running: the histogram still shows the old run, and
+    // reading the live controls here would explain a measure the user is not
+    // looking at -- at worst switching a finished TVD result for a Repair run
+    // that takes hours.
+    const row =
+      results?.measures?.find((m: any) => m.title === title) ?? results?.measures?.[0];
+    const key: MeasureKey = row?.measureKey ?? measures.selected;
+
+    const runEps = Number(row?.epsilon);
+    const eps = Number.isFinite(runEps) && runEps > 0 ? runEps : Number(config.epsilon);
+    if (!Number.isFinite(eps) || eps <= 0) {
+      throw new Error("Set a positive privacy budget \u03b5 in Configuration before asking for an explanation.");
+    }
+
     const payload: any = {
-      title: `${title} — ${label}`,
-      labels: [label],
-      values: [value],
-      truth_values: typeof truthValue === 'number' ? [truthValue] : undefined,
+      measure_key: key,
+      criteria1,
+      criteria2,
+      values: [values[0] ?? 0, values[1] ?? 0],
+      stds: graphData.stdValues ?? null,
+      epsilon: eps,
+      k: 3,
+      gamma: 0.95,
+      tuple_k: key === "tuple_contribution" ? measures.tupleK : undefined,
+      // Admin mode, same flag the measure run and the queries use. It adds the
+      // true group means and influences beside the released ones.
+      compare_to_truth: compareToTruth,
     };
 
-    // Include the exact criteria set used for this bar so the backend can populate the LLM prompt.
-    payload.criteria_set = (barIndex === 0 ? criteria1 : criteria2).map((t: any) => (t.c ? [t.a, t.b, t.c] : [t.a, t.b]));
-
-
-    // Do NOT require an API key on the frontend.
-    // The backend reads GEMINI_API_KEY from backend/.env or the process environment.
-
-    // Differentially private release context: every bar of this chart with the exact std of
-    // its DP noise, the budget it was spent at, and the dataset's dimensions. All of it is
-    // already on screen, so it discloses nothing beyond running the measure -- which is what
-    // makes it safe to send with admin mode off, where it is the whole payload.
-    payload.all_bars = (graphData.categories ?? []).map((cat, i) => ({
-      label: cat,
-      value: graphData.values?.[i] ?? 0,
-      std: graphData.stdValues?.[i] ?? null,
-    }));
-    const epsKey = (
-      title.includes('Repair') ? 'repair_maxsat'
-      : title.includes('Contribution') ? 'tuple_contribution'
-      : title.includes('TVD') ? 'mi_proxy_tvd'
-      : title.includes('Mutual Information') ? 'mutual_information_baseline'
-      : null
-    ) as keyof MeasureConfigState['epsilon'] | null;
-    const eps = epsKey ? Number(measures.epsilon[epsKey]) : NaN;
-    if (Number.isFinite(eps)) payload.epsilon = eps;
-    if (dataset) {
-      payload.row_count = dataset.rowCount;
-      payload.column_count = dataset.columns.length;
-    }
-
-    // Example tuples are exact records, not a DP release: sending them is only defensible in
-    // admin mode, which already puts non-private ground truth on screen. With admin mode off
-    // the backend falls back to explaining from payload.all_bars above, so the histogram stays
-    // explainable without any record leaving the browser.
-    if (compareToTruth && dataset?.previewRows && dataset.previewRows.length > 0) {
-      const unfairTuples: Record<string, any>[] = [];
-      for (let i = 0; i < Math.min(dataset.previewRows.length, 500); i++) {
-        const row: Record<string, any> = {};
-        dataset.columns.forEach((col, idx) => {
-          row[col] = dataset.previewRows[i]?.[idx] ?? '';
-        });
-        unfairTuples.push(row);
-      }
-      if (unfairTuples.length > 0) payload.unfair_tuples = unfairTuples;
-    }
-
-    // Provide measure key & criterion description based on the measure title
-    if (title.includes('Repair')) payload.measure_key = 'repair_maxsat';
-    else if (title.includes('Contribution')) payload.measure_key = 'tuple_contribution';
-    else if (title.includes('TVD') || title.includes('Mutual Information')) payload.measure_key = 'mi_proxy_tvd';
-
-    // Provide criterion description based on the measure title
-    if (title.includes('TVD') || title.includes('Mutual Information')) {
-      payload.criterion_description = 'Protected attributes should not depend on response outcomes';
-    } else if (title.includes('Repair')) {
-      payload.criterion_description = 'Response outcome should not depend on protected attributes';
-    } else if (title.includes('Contribution')) {
-      payload.criterion_description = 'Individual tuples should not disproportionately influence fairness outcomes';
-    }
-
-    // Call explain endpoint with the selected bar data.
-    // If the backend call fails (network/CORS/500), fall back to a local explanation
-    // so the UI never shows a generic "could not generate" message.
-    try {
-      const res = await apiExplain(payload);
-      return (res as any).explanation as string;
-    } catch (e: any) {
-      const which = barIndex === 0 ? 'Criteria set 1 (left half)' : 'Criteria set 2 (right half)';
-      const parts: string[] = [];
-      parts.push(`You clicked ${which}.`);
-      parts.push('');
-      parts.push(
-        `This histogram is showing the unfairness score for that criteria set (≈ ${value.toFixed(3)}).`
-      );
-      if (typeof truthValue === 'number') {
-        parts.push(`Ground-truth (non-private) value for this bar is ≈ ${truthValue.toFixed(3)}.`);
-      }
-      parts.push('');
-      parts.push(
-        'If you provided an OpenAI API key, the app will normally use Gemini to explain *why* this bar is high based on the tuples that contribute to unfairness.'
-      );
-      const msg = typeof e?.message === 'string' ? e.message : String(e);
-      parts.push(`\n(Explanation service error: ${msg})`);
-      return parts.join('\n');
-    }
+    return (await apiExplainStreaming(payload, onProgress, signal)) as any;
   };
 
   return (
@@ -456,21 +361,18 @@ export default function App() {
         <header className="px-6 py-6">
           <div className="mx-auto max-w-7xl">
             <div className="flex items-start justify-between gap-4">
-              <div>
-                <h1 className="mt-2 text-2xl md:text-3xl font-extrabold tracking-tight">
+              <div className="flex items-center gap-4">
+                <Logo
+                  size={64}
+                  isLight={theme === 'light'}
+                  className="shrink-0 drop-shadow-[0_6px_18px_rgba(255,79,216,0.25)]"
+                />
+                <h1 className="text-3xl md:text-5xl font-extrabold tracking-tight">
                   <span className="brand-gradient">EquiPriv</span>
                   <span className={theme === 'dark' ? 'text-white' : 'text-slate-900'}>
                     : Measures for estimating unfairness under Differential Privacy
                   </span>
                 </h1>
-                <p
-                  className={
-                    'mt-2 text-2xl w-full text-justify ' +
-                    (theme === 'dark' ? 'text-white/90' : 'text-slate-700')
-                  }
-                >
-                  <span className="text-white/65 text-justify block w-full">Estimate and verify unfairness in your dataset. Upload a dataset, define criteria, select measures and models, then run to see the results.</span>
-                </p>
               </div>
 
               {/* Theme toggle switch */}
@@ -515,6 +417,8 @@ export default function App() {
                 setCriteria1={setCriteria1}
                 criteria2={criteria2}
                 setCriteria2={setCriteria2}
+                config={config}
+                setConfig={setConfig}
                 measures={measures}
                 setMeasures={setMeasures}
                 compareToTruth={compareToTruth}
