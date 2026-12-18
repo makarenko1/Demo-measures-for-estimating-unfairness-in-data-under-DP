@@ -16,7 +16,20 @@ from typing import Optional
 import os
 import re
 import random
+import time
 import requests
+
+
+# How long the readability pass may take IN TOTAL -- every attempt and every
+# retry inside write_explanation, not each call. Past it the caller shows the
+# locally composed paragraph instead, which states the same findings with the
+# same figures, so a slow model costs the reader wording and never content.
+#
+# A total, because a per-call limit does not bound the wait: three attempts at
+# the old 60s socket timeout is a three-minute stare at "Writing the
+# explanation...". Measured latencies ran 0.9s-43.6s once the model was writing
+# rather than copying, so the budget has to cut the tail, not the median.
+EXPLAIN_TIMEOUT_S = float(os.getenv("GEMINI_EXPLAIN_TIMEOUT_S", "20"))
 
 
 def _get_gemini_key(api_key: Optional[str] = None) -> Optional[str]:
@@ -29,7 +42,7 @@ def _get_gemini_key(api_key: Optional[str] = None) -> Optional[str]:
     )
 
 
-def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_prompt: str, temperature: float = 0.4) -> str:
+def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_prompt: str, temperature: float = 0.4, timeout: float = 60.0) -> str:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     headers = {
         "x-goog-api-key": api_key,
@@ -51,7 +64,7 @@ def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_
         },
     }
 
-    r = requests.post(url, headers=headers, json=body, timeout=60)
+    r = requests.post(url, headers=headers, json=body, timeout=timeout)
     if not r.ok:
         # Keep message concise for UI.
         return f"Error communicating with Gemini: HTTP {r.status_code} {r.text[:300]}"
@@ -583,55 +596,74 @@ def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
         "was computed. They know their data by its ATTRIBUTES, the column names, and by "
         "nothing else. Your paragraph is the whole explanation they get, so every sentence "
         "has to earn its place.\n\n"
-        "SENTENCE ONE. The WHAT WAS COMPARED block ends with a line beginning 'In plain "
-        "words:'. That is the comparison already written for you, with the right direction "
-        "and the right wording; open with it as it stands. Then attach a SHORT clause for "
-        "the VERDICT block's first conclusion -- 'and that is real', 'but that could be the "
-        "noise alone' -- and nothing more. Do not rephrase the comparison, do not swap the "
-        "attributes, keep the phrase 'there is higher disparity', and never write 'criteria "
-        "set 1' or 'criteria set 2'.\n\n"
-        "SENTENCE TWO. The analysis contains a line beginning 'DRIVER:'. What follows that "
-        "label is a finished sentence naming the rows that carry the difference -- or saying "
-        "that none stands out, which is just as much a finding. Give that sentence as your "
-        "second, as it stands: drop the label, keep every figure, and never soften it into a "
-        "maybe nor harden a 'carry part of' into a share. This is the sentence that says "
-        "WHERE the difference comes from, and nothing else in the analysis can say it, so it "
-        "matters more than anything else you write.\n\n"
-        "SENTENCE THREE. If the analysis contains a line beginning 'HOW:', what follows is a "
-        "finished sentence saying how those rows carry the difference -- which criteria "
-        "set's disparity they add to or mask. Give it as your third, as it stands, dropping "
-        "the label. If there is no such line, skip this sentence.\n\n"
-        "LAST SENTENCE. The analysis contains a line beginning 'SCORE READING:'. What "
-        "follows that label is a finished sentence saying what the measure's number actually "
-        "is, in the unit the measure works in. Give it last, as it stands, dropping the "
-        "label. If it repeats a figure an earlier sentence already used, cut the repeated "
-        "figure rather than the sentence.\n\n"
-        "If a line is missing, skip its sentence and write the ones you have.\n\n"
+        "WRITE IT YOURSELF. The analysis below is your source, not your script. Put it in "
+        "your own words and your own sentence shapes -- do not lift its sentences whole and "
+        "do not echo its labels. What you may NOT change is what it SAYS: the figures, the "
+        "attributes and the strength of every claim are fixed, and the rules below pin "
+        "them.\n\n"
+        "COVER THESE FOUR THINGS, in this order, and nothing else.\n\n"
+        "(a) WHICH way the comparison went. The line beginning 'In plain words:' states it "
+        "in the reader's own terms; take the direction and the attribute names from there "
+        "and never swap them. If that line is absent, say what was compared from the WHAT "
+        "WAS COMPARED block instead -- and never write 'criteria set 1' or 'criteria set "
+        "2', which mean nothing to the reader.\n\n"
+        "(b) WHETHER it survives the privacy noise. The VERDICT block's FIRST conclusion "
+        "settles this, and you may neither strengthen nor soften it. Where it hedges, you "
+        "hedge, and you carry its confidence figure: 'very likely real (<gamma>% "
+        "confidence)' may become 'very likely real, at <gamma>% confidence', but NEVER "
+        "'is real' -- the release supports a confidence level, not certainty. Where it says "
+        "the difference could be the privacy noise alone, say so plainly.\n\n"
+        "(c) WHERE the difference comes from. The line beginning 'DRIVER:' settles this, "
+        "and it is the most important thing you write, because nothing else in the analysis "
+        "can say it. If it names a group, name that group and carry both its share of the "
+        "difference and how much of the data it is. If it names only a strongest candidate "
+        "whose share cannot be pinned down, or says that no group stands out, then say "
+        "THAT: it is a finding, not a gap in the output, and you must never promote a "
+        "candidate into a cause. If a line beginning 'HOW:' is present, fold what it says "
+        "-- which comparison those rows push up and which they mask -- into this same "
+        "point, inside the four sentences and never as a fifth. It is part of (c), not an "
+        "optional extra.\n\n"
+        "(d) WHAT the score itself means, from the line beginning 'SCORE READING:', in the "
+        "unit the measure works in. If an earlier sentence has already used one of its "
+        "figures, drop the repeated figure rather than the point.\n\n"
+        "If a line is missing, skip its point and write the rest.\n\n"
+        "IF IT WILL NOT ALL FIT in four sentences, drop (d). Points (a), (b) and (c) are "
+        "what the explanation cost privacy budget to find, and (c) above all; (d) is a "
+        "reading of a score the reader can already see. Never buy room for (d) by cutting "
+        "the group, its share, or the 'HOW:' clause -- if only one of (c) and (d) will "
+        "fit, write (c) and drop (d) entirely.\n\n"
         "Say nothing whatever about true values or accuracy.\n\n"
-        "THEN STOP. Those sentences are your whole output, in order. Do not add a "
-        "fourth of any kind: no summary, no caveat, no restating, nothing about what the "
-        "reader may now conclude. The analysis below says a great deal more than this, and "
-        "you are deliberately not passing it on.\n\n"
+        "THEN STOP. Those four points are your whole output. Do not add a fifth of any "
+        "kind: no summary, no caveat, no restating, nothing about what the reader may now "
+        "conclude. The analysis below says a great deal more than this, and you are "
+        "deliberately not passing it on.\n\n"
         "Rules:\n"
         "1. Copy every number you keep digit for digit, from the text below and from nowhere "
         "else. Any digits appearing in these instructions are placeholders in angle "
         "brackets, never values to use. Do not add a number, round one, or recompute one. "
         "Your output is checked against the original and rejected if it contains a number "
         "the original does not.\n"
-        "2. Never contradict or soften the VERDICT block's first conclusion. Say it once: do "
-        "not then explain it with 'because...', 'as...' or 'since...'.\n"
+        "2. Never strengthen, soften or contradict a claim the analysis makes. Keep its "
+        "hedging words -- 'about', 'most', 'almost all', 'strongest candidate' -- and never "
+        "collapse a range into a point: 'most to almost all' may not become 'almost all', "
+        "and 'about <N>% of the rows' may not become '<N>% of the rows'. State the verdict "
+        "once: do not then explain it with 'because...', 'as...' or 'since...'.\n"
         "3. Write about attributes in the words the dataset uses for them. The text writes "
         "findings as 'relationship = 0': that is an attribute and one of its values. Never "
         "print a pair of numbers in brackets as an interval.\n"
         "4. Do not speculate, do not suggest actions, and attribute nothing to the data that "
         "the text below does not already say.\n"
         "5. No preamble such as 'Here is the explanation', no headings, no bullet or "
-        "numbered lists, and never the words 'DRIVER', 'HOW' or 'SCORE READING' as labels. Start with the "
-        "explanation itself.\n"
+        "numbered lists, and none of the analysis's own labels -- 'DRIVER', 'HOW', 'SCORE "
+        "READING', 'In plain words', 'VERDICT'. Start with the explanation itself.\n"
         "6. These words must not appear in your output in any form, even where the text "
-        "below uses them: predicate, candidate, interval, confidence interval, relative "
-        "influence, rank, top-k, phase, DPXPlain. The one exception is the DRIVER sentence: "
-        "when it mentions the privacy budget, copy it as it stands, and never state a budget value. "
+        "below uses them: predicate, interval, confidence interval, relative "
+        "influence, rank, top-k, phase, DPXPlain. 'Strongest candidate' is allowed, and "
+        "only in that phrase, because the DRIVER line uses it for a group the budget could "
+        "not confirm -- there is no plainer way to say that without overclaiming. One "
+        "further exception: where the DRIVER line says "
+        "a share cannot be pinned down at this privacy budget, you may say that in your own "
+        "words, but never state a budget value. "
         "Do not name the measure, do not restate the two unfairness scores or the size of "
         "the gap between them, do not say how many candidates were examined, and do not "
         "remark that an ordering is provisional.\n\n"
@@ -647,23 +679,48 @@ def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
     # retry fixes; measured over 12 runs, one in twelve still needed a second
     # retry. The strictness is the point and is unchanged -- only the number of
     # chances to get it right.
+    deadline = time.monotonic() + EXPLAIN_TIMEOUT_S
+    last_err: Optional[str] = None
     for attempt in range(3):
+        remaining = deadline - time.monotonic()
+        # Below half a second there is no point starting a request that cannot
+        # finish; stop and let the caller fall back.
+        if remaining <= 0.5:
+            break
         prompt = user_prompt
-        if attempt:
+        if attempt and last_bad:
             prompt += (
                 "\n\nYour previous attempt was rejected: it contained "
                 f"{', '.join(str(n) for n in last_bad)}, which the explanation above does not. "
                 "Copy the numbers exactly this time."
             )
-        out = _gemini_generate_text(
-            api_key=key, model=model, system_prompt=_EXPLAIN_SYSTEM, user_prompt=prompt,
-            temperature=0.0,
-        ).strip()
+        try:
+            out = _gemini_generate_text(
+                api_key=key, model=model, system_prompt=_EXPLAIN_SYSTEM, user_prompt=prompt,
+                temperature=0.0, timeout=remaining,
+            ).strip()
+        except requests.exceptions.RequestException as e:
+            # Includes Timeout: the socket limit above is whatever is left of the
+            # budget, so a hung call ends the pass rather than extending it.
+            last_err = f"Gemini could not be reached ({type(e).__name__})"
+            continue
+        # _gemini_generate_text reports transport and parse failures by RETURNING
+        # them as ordinary strings. Left alone they are shown to the reader as the
+        # explanation itself -- and "Could not parse Gemini response" contains no
+        # digits, so the invented-number check waves it through. Treat them as
+        # failed attempts so the caller falls back to the local paragraph.
+        if out.startswith("Error communicating with Gemini:") or out == "Could not parse Gemini response":
+            last_err = out[:160]
+            continue
         last_bad = _invented_numbers(report_text, out)
         if not last_bad:
             return out
+        last_err = (
+            "it introduced numbers that are not in the computed explanation "
+            f"({', '.join(str(n) for n in last_bad)})"
+        )
 
     raise RuntimeError(
-        "The written explanation was refused: it introduced numbers that are not in the "
-        f"computed explanation ({', '.join(str(n) for n in last_bad)})."
+        f"No written explanation within {EXPLAIN_TIMEOUT_S:g}s"
+        + (f": {last_err}." if last_err else ".")
     )
