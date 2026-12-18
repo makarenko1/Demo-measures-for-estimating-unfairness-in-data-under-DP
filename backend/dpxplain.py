@@ -808,6 +808,32 @@ def explain(
                 with_truth=compare_to_truth,
             )
     out["driverReading"] = _driver_reading(out)
+
+    # ---- Admin only: what Phase 3 would have said with no noise at all. ----
+    # `influences` holds the exact influence of every candidate, computed before
+    # any mechanism touched it, so this costs nothing: no budget, and no work
+    # beyond an argmax over a list already in memory. It is NOT a DP release and
+    # never leaves this branch.
+    #
+    # It exists because admin mode could not previously answer the question an
+    # admin actually has -- did the mechanism find the right driver? It annotated
+    # whichever predicate the noisy top-k picked with that predicate's true
+    # influence, so when the selection missed, the miss was invisible. On
+    # Contribution-based unfairness it misses routinely: Delta_Inf there is about
+    # 37x the TVD measure's, so the Gumbel noise swamps the ranking.
+    if compare_to_truth and influences and scale:
+        arr = np.asarray(influences, dtype=float)
+        best = int(np.argmax(arr))
+        out["trueDriver"] = {
+            "predicate": predicates[best].label,
+            "relInfluence": float(arr[best]) * scale,
+        }
+        released = established[0]["predicate"] if established else None
+        by_label = {p.label: i for i, p in enumerate(predicates)}
+        out["trueDriverReading"] = _true_driver_reading(
+            out["trueDriver"], released,
+            (float(arr[by_label[released]]) * scale) if released in by_label else None,
+        )
     return out
 
 
@@ -937,6 +963,40 @@ def _score_reading(
         )
 
     return None
+
+
+def _true_driver_reading(
+    true_driver: dict,
+    released: Optional[str],
+    released_true_share: Optional[float],
+) -> str:
+    """The admin-only line comparing what was released against what is true.
+
+    Three outcomes worth distinguishing, because they mean different things about
+    the mechanism rather than about the data: it found the right group, it found
+    the wrong one, or it found none when there was one to find.
+    """
+    name = true_driver["predicate"]
+    share = f"{true_driver['relInfluence'] * 100:.1f}%"
+
+    if released == name:
+        return (
+            f"Without noise: the same group, {name}, at {share} of the gap. "
+            f"The released explanation found it."
+        )
+    if released is None:
+        return (
+            f"Without noise: the top driver is {name} at {share} of the gap. "
+            f"The released explanation named none -- the selection missed it."
+        )
+    other = (
+        f" (truly {released_true_share * 100:.1f}%)"
+        if released_true_share is not None else ""
+    )
+    return (
+        f"Without noise: the top driver is {name} at {share} of the gap. "
+        f"The released explanation named {released}{other} -- the selection missed it."
+    )
 
 
 def _driver_reading(res: dict) -> str:
