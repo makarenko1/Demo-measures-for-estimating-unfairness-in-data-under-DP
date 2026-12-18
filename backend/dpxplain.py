@@ -803,6 +803,18 @@ def explain(
         "compareToTruth": bool(compare_to_truth),
     }
     out["scoreReading"] = _score_reading(measure_key, hi_val, lo_val, hi_crit, lo_crit, df, tuple_k)
+    # Each score's 95% range from its known noise (free, post-processing): the
+    # explanation shows these instead of only saying "very likely real".
+    m_hi, m_lo = _score_margin(b_hi, runs, gamma), _score_margin(b_lo, runs, gamma)
+    out["scoreRanges"] = {
+        "higher": [max(0.0, hi_val - m_hi), hi_val + m_hi],
+        "lower": [max(0.0, lo_val - m_lo), lo_val + m_lo],
+    }
+    out["rangesReading"] = (
+        _ranges_reading(measure_key, out["scoreRanges"]["higher"], out["scoreRanges"]["lower"],
+                        hi_crit, lo_crit, df, tuple_k)
+        if (m_hi > 0 or m_lo > 0) else None
+    )
 
     def finish(status: str) -> dict:
         out["status"] = status
@@ -1133,7 +1145,7 @@ def _true_driver_reading(true_driver: dict) -> str:
     the two agree.
     """
     return (
-        f"Without noise, {true_driver['predicate']} explains "
+        f"Without noise, {_nb(true_driver['predicate'])} explains "
         f"{_pct1(true_driver['relInfluence'] * 100)} of the gap."
     )
 
@@ -1158,6 +1170,122 @@ def _rows_phrase(frac: Optional[float]) -> str:
     return f"about {pct:.0f}% of the rows"
 
 
+# An en dash between word joiners, and "attr = value" with no-break spaces, so a
+# window never wraps a range ("9.9-" / "11.0%") or a predicate ("county =" / "1")
+# across two lines.
+_RANGE_DASH = "\u2060\u2013\u2060"
+
+
+def _nb(label: str) -> str:
+    return str(label).replace(" = ", "\u00a0=\u00a0")
+
+
+def _score_margin(b: float, runs: int, gamma: float) -> float:
+    """Gamma-quantile of |noise| on ONE displayed score (the mean of `runs` Laplace(b) draws)."""
+    if b <= 0:
+        return 0.0
+    if int(runs) > 1:
+        return _mean_noise_margin(b, 0.0, int(runs), gamma)
+    return b * math.log(1.0 / (1.0 - float(gamma)))
+
+
+def _ranges_reading(
+    measure_key: str,
+    hi_rng: tuple,
+    lo_rng: tuple,
+    hi_criteria: list,
+    lo_criteria: list,
+    df: pd.DataFrame,
+    tuple_k: Optional[int] = None,
+) -> Optional[str]:
+    """Each set's score as the range the privacy noise leaves it in, in the measure's unit.
+
+    The same reading as _score_reading, but with both ends of each score's
+    gamma-range instead of the point value: this is what "very likely real"
+    rests on, so the reader can see it instead of being told it. Post-processing
+    of the Phase-1 release and its known noise, so free.
+    """
+    hi, lo = _first_pair(hi_criteria), _first_pair(lo_criteria)
+    if not hi or not lo:
+        return None
+    (hi_attr, outcome), (lo_attr, _) = hi, lo
+    cond = _shared_condition(hi_criteria, lo_criteria)
+    among = f" (among rows with the same {cond})" if cond else ""
+    collapsed = []
+
+    def span(a: str, b: str, unit: str = "") -> str:
+        collapsed.append(a == b)
+        return f"{a}{unit}" if a == b else f"{a}{_RANGE_DASH}{b}{unit}"
+
+    def lead() -> str:
+        # When the noise is too small to show at the printed precision, there are
+        # no ranges to speak of -- say that instead of labelling points "ranges".
+        return ("Even allowing for the privacy noise, " if all(collapsed)
+                else "Allowing for the privacy noise (95% ranges), ")
+
+    if measure_key == "repair_maxsat":
+        n = len(df)
+        r = lambda x: span(f"{math.floor(max(0.0, x[0])):,.0f}", f"{math.ceil(max(0.0, x[1])):,.0f}")
+        hi_s, lo_s = r(hi_rng), r(lo_rng)
+        return (f"{lead()}making {outcome} independent of {hi_attr}{among} would mean changing "
+                f"{hi_s} of {n:,} rows, against {lo_s} for {lo_attr}.")
+    if measure_key == "mi_proxy_tvd":
+        t = lambda v: math.sqrt(max(0.0, float(v)) / 2.0) * 100.0
+        r = lambda x: span(f"{t(x[0]):.1f}", f"{t(x[1]):.1f}", "%")
+        hi_s, lo_s = r(hi_rng), r(lo_rng)
+        return (f"{lead()}making {outcome} unrelated to {hi_attr}{among} would mean changing "
+                f"{hi_s} of its values, against {lo_s} for {lo_attr}.")
+    if measure_key == "mutual_information_baseline":
+        try:
+            cap = math.log(max(2, min(df[hi_attr].nunique(), df[outcome].nunique())))
+        except Exception:
+            return None
+        s = lambda v: max(0.0, float(v)) / cap * 100.0
+        r = lambda x: span(f"{s(x[0]):.1f}", f"{s(x[1]):.1f}", "%")
+        hi_s, lo_s = r(hi_rng), r(lo_rng)
+        return (f"{lead()}knowing {hi_attr} tells you {hi_s} of the most anything could tell "
+                f"you about {outcome}{among}, against {lo_s} for {lo_attr}.")
+    if measure_key == "tuple_contribution":
+        k = int(tuple_k) if tuple_k else 200
+        r = lambda x: span(f"{max(0.0, x[0]):.4g}", f"{max(0.0, x[1]):.4g}")
+        hi_s, lo_s = r(hi_rng), r(lo_rng)
+        return (f"{lead()}the {k} most-responsible rows carry a combined imbalance of "
+                f"{hi_s} for {hi_attr}{among}, against {lo_s} for {lo_attr}.")
+    return None
+
+
+def _meaning_reading(res: dict) -> str:
+    """What the two ranges mean for the comparison -- the Phase-2 verdict, explained."""
+    rh, rl = res.get("scoreRanges", {}).get("higher"), res.get("scoreRanges", {}).get("lower")
+    overlap = bool(rh and rl and rh[0] <= rl[1])
+    if (res.get("rangesReading") or "").startswith("Even allowing"):
+        return ("So the gap is not the privacy noise." if res.get("questionHolds")
+                else "Even so, the gap could be the privacy noise alone.")
+    if not res.get("questionHolds"):
+        return "The ranges overlap: the gap could be the privacy noise alone."
+    if overlap:
+        return "The ranges touch, but the gap between them still clears the privacy noise."
+    return "The ranges do not overlap: the gap is not the privacy noise."
+
+
+def _share_span(lo: float, hi: float) -> str:
+    """A share-of-the-gap interval in words: '40-80%', 'at least 40%', 'all'."""
+    a = max(0, int(math.floor(lo * 20)) * 5)
+    if lo >= 0.95:
+        return "all"
+    if hi >= 1.0:
+        return f"at least {a}%"
+    b = min(100, int(math.ceil(hi * 20)) * 5)
+    return f"about {a}%" if a == b else f"{a}{_RANGE_DASH}{b}%"
+
+
+def _data_pct(frac: Optional[float]) -> str:
+    if frac is None:
+        return "part"
+    pct = 100.0 * frac
+    return "under 1%" if pct < 1 else f"{pct:.0f}%"
+
+
 def _driver_reading(res: dict) -> str:
     """WHERE the difference comes from: the selected group, its size and its share.
 
@@ -1169,47 +1297,46 @@ def _driver_reading(res: dict) -> str:
         return ""
     rows = res["rows"]
     est = [r for r in rows if (r.get("shareCI") or [0, 0])[0] > 0]
+    if not res.get("questionHolds"):
+        # The gap itself could be zero, so "a share of the gap" has no meaning:
+        # 80% of a gap that may not exist is not a finding. What the release can
+        # still support is the direction a group's rows push the two scores,
+        # which does not depend on the gap being real.
+        top = (est or rows)[0]
+        sh = top.get("shareCI") or [0, 0]
+        size = f"{_data_pct(top.get('rowShare'))} of the data"
+        if est:
+            return (f"Even so, the rows where {_nb(top['label'])} ({size}) clearly push the two "
+                    f"apart: removing them would narrow the difference.")
+        if sh[1] < 0:
+            return (f"The rows where {_nb(top['label'])} ({size}) pull the two together: "
+                    f"removing them would widen the difference.")
+        return "No single group can be singled out either."
     if not est:
-        # An interval entirely BELOW zero is a finding in its own right: those
-        # rows demonstrably narrow the difference, and that is established, so it
-        # is said. An interval that straddles zero establishes nothing -- naming
-        # the group anyway ("the strongest candidate is X, but we cannot tell")
-        # puts a name in front of the reader that the release does not support,
-        # and a name is what they remember. So nothing is said at all, and the
-        # paragraph is one sentence shorter.
-        damp = [r for r in rows if (r.get("shareCI") or [0, 0])[1] < 0]
-        if damp:
-            top = damp[0]
+        top = rows[0]
+        sh = top.get("shareCI") or [0, 0]
+        if sh[1] < 0:
+            # Entirely below zero: those rows demonstrably narrow the gap.
             return (
-                f"The rows where {top['label']} ({_rows_phrase(top.get('rowShare'))}) work "
-                f"against it: removing them would widen the difference."
+                f"Removing the rows where {_nb(top['label'])} ({_data_pct(top.get('rowShare'))} of "
+                f"the data) would widen the gap by {_share_span(-sh[1], -sh[0])}."
             )
-        return ""
+        # Straddles zero: say what that interval means, without naming a group the
+        # release does not support (a name is what the reader would remember).
+        upto = "all of it" if sh[1] >= 1.0 else f"{min(100, int(math.ceil(sh[1] * 20)) * 5)}% of it"
+        return (
+            f"No single group can be singled out: the most promising one could explain "
+            f"anywhere from none of the gap to {upto}."
+        )
 
     top = est[0]
     lo, hi = top["shareCI"]
-    truth = top.get("trueShare")
-    # In Admin mode the appended without-noise sentence already carries the true
-    # share, so the bracket is only a fallback for when that sentence is missing.
-    true_s = (
-        f" (true share {truth * 100:.0f}%)"
-        if (res.get("compareToTruth") and truth is not None and not res.get("trueDriverReading"))
-        else ""
-    )
-    # The share is stated at the LOWER end of its interval rather than as a
-    # range. That end is what the release establishes -- the true share is at
-    # least this -- so it can be said flatly without claiming more than is known.
-    # Both ends remain in rows[].shareCI for anyone who wants them.
-    amount = _band_word(lo)
     frac = top.get("rowShare")
     # "just" when the rows carry at least three times their weight in the gap.
-    # Three, not two: at two the qualifier fired on one click and not the next
-    # for the same question, purely on where the noise fell, and a group that is
-    # 40% of the data should never be introduced as "only 40%".
     just = "just " if (frac is not None and lo >= 3.0 * frac) else ""
     return (
-        f"{amount[0].upper()}{amount[1:]} of it comes from {top['label']}{true_s} -- "
-        f"{just}{_rows_phrase(frac)}."
+        f"Removing the rows where {_nb(top['label'])}, {just}{_data_pct(frac)} of the data, would "
+        f"close {_share_span(lo, hi)} of the gap."
     )
 
 
@@ -1264,35 +1391,30 @@ def _plain_reading(hi_criteria: list, lo_criteria: list) -> Optional[str]:
 
 
 def summary_paragraph(res: dict) -> str:
-    """The explanation: mostly what DPXPlain found, with one sentence in the measure's terms.
+    """The explanation, built on DPXPlain's intervals and what they mean:
 
-    1. the comparison, and whether it survives the noise (Phase 2);
-    2. where it comes from: the group, how much of the data it is, its share (Phase 3);
-    3. how it does it: which set's disparity those rows move (Phase 3);
-    4. what the scores mean in the measure's own unit;
+    1. each set's score as a 95% range in the measure's unit (Phase 2's inputs);
+    2. what those ranges mean: whether the difference survives the noise (Phase 2);
+    3. where it comes from: the share of the gap the group's rows would close, or
+       what it means that no group can be singled out (Phase 3);
+    4. how those rows carry it (Phase 3), when that is clear;
     then, in Admin mode, the top driver as it stands with no noise added.
     """
-    reading = _plain_reading(res.get("higherCriteria"), res.get("lowerCriteria"))
-    if reading:
-        base = reading[:-1]
+    if res.get("rangesReading"):
+        parts = [res["rangesReading"], _meaning_reading(res)]
     else:
-        base = f"{res.get('higherLabel', 'One criteria set')} scored higher than {res.get('lowerLabel', 'the other')}"
-    if res.get("questionHolds"):
-        first = f"{base}, and that is very likely real (95% confidence)."
-    else:
-        first = f"{base}, but that could be the privacy noise alone."
-    parts = [first]
+        reading = _plain_reading(res.get("higherCriteria"), res.get("lowerCriteria"))
+        base = reading[:-1] if reading else (
+            f"{res.get('higherLabel', 'One criteria set')} scored higher than {res.get('lowerLabel', 'the other')}")
+        parts = [f"{base}, and that is very likely real (95% confidence)." if res.get("questionHolds")
+                 else f"{base}, but that could be the privacy noise alone."]
+        if res.get("scoreReading"):
+            parts.append(res["scoreReading"])
     for line in (res.get("driverReading") or _driver_reading(res), res.get("mechanismReading")):
         if line:
             parts.append(line)
     if res.get("note"):
         parts.append(res["note"])
-    if res.get("scoreReading"):
-        score = res["scoreReading"]
-        cond = _shared_condition(res.get("higherCriteria"), res.get("lowerCriteria"))
-        if cond and reading:
-            score = score.replace(f" among rows with the same {cond}", "")
-        parts.append(score)
     if res.get("compareToTruth") and res.get("trueDriverReading"):
         parts.append(res["trueDriverReading"])
     return " ".join(parts)
@@ -1358,6 +1480,8 @@ def render_report(res: dict) -> str:
         reading = _plain_reading(hi_c, lo_c)
         if reading:
             L.append(f"In plain words: {reading}")
+    if res.get("rangesReading"):
+        L.append(f"RANGES: {res['rangesReading']} {_meaning_reading(res)}")
     drv = res.get("driverReading")
     if drv:
         # Admin brackets live only in the local summary; the labelled line stays DP-only.
@@ -1393,13 +1517,19 @@ def render_report(res: dict) -> str:
              if (r.get("shareCI") or [0, 0])[0] > 0 or (r.get("shareCI") or [0, 0])[1] < 0]
     if shown:
         L.append("WHAT EXPLAINS IT")
-        L.append(
-            f"Every candidate group was scored. The share of the gap is given as a "
-            f"{gamma_pct} interval."
-        )
+        if res.get("questionHolds"):
+            L.append(
+                f"Every candidate group was scored. The share of the gap is given as a "
+                f"{gamma_pct} interval."
+            )
+        else:
+            L.append(
+                "Every candidate group was scored. No share of the gap is given: the gap "
+                "itself could be zero, so a share of it would mean nothing."
+            )
         for i, r in enumerate(shown, 1):
-            sh = r.get("shareCI")
-            sh_s = f"[{_pct(sh[0])}, {_pct(sh[1])}]" if sh else "n/a"
+            sh = r.get("shareCI") if res.get("questionHolds") else None
+            sh_s = f"[{_pct(sh[0])}, {_pct(sh[1])}]" if sh else "not stated"
             tru = r.get("trueShare")
             true_s = f", true value {_pct(tru)}" if tru is not None else ""
             L.append(f"{i}. {r['label']}: share of the gap {sh_s}{true_s}")

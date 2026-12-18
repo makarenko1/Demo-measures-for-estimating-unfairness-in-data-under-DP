@@ -510,7 +510,7 @@ def strip_non_private(report_text: str) -> str:
     return "\n".join(keep)
 
 
-_NUM_RE = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
+_NUM_RE = re.compile(r"(?:(?<![\d.%])[-+])?\d*\.?\d+(?:[eE][-+]?\d+)?")
 
 
 def _numbers_in(text: str) -> set:
@@ -607,7 +607,11 @@ def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
         "and never swap them. If that line is absent, say what was compared from the WHAT "
         "WAS COMPARED block instead -- and never write 'criteria set 1' or 'criteria set "
         "2', which mean nothing to the reader.\n\n"
-        "(b) WHETHER it survives the privacy noise. The VERDICT block's FIRST conclusion "
+        "(b) WHETHER it survives the privacy noise. If there is a line beginning 'RANGES:', "
+        "it gives each side's score as the range the privacy noise leaves it in, in the "
+        "measure's own unit, and then says what those ranges mean. Carry both ranges, exactly "
+        "as written, and that meaning -- this is how the reader sees WHY the verdict holds, "
+        "so do not reduce it to a bare verdict. Otherwise the VERDICT block's FIRST conclusion "
         "settles this, and you may neither strengthen nor soften it. Where it hedges, you "
         "hedge, and you carry its confidence figure: 'very likely real (<gamma>% "
         "confidence)' may become 'very likely real, at <gamma>% confidence', but NEVER "
@@ -617,17 +621,23 @@ def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
         "and it is the most important thing you write, because nothing else in the analysis "
         "can say it. If it names a group, name that group and carry both its share of the "
         "difference and how much of the data it is, exactly as firmly as the line states "
-        "them -- no firmer, and no more tentative. If a line beginning 'HOW:' is present, "
+        "them -- no firmer, and no more tentative. Take these figures ONLY from the "
+        "'DRIVER:' line, never from the detailed list further down; if the line gives no "
+        "share of the difference, give none. If a line beginning 'HOW:' is present, "
         "fold what it says -- which comparison those rows push up and which they mask -- "
         "into this same point, inside the four sentences and never as a fifth. It is part "
         "of (c), not an optional extra.\n"
+        "    If the 'DRIVER:' line says no single group can be singled out, carry exactly "
+        "that, with its range ('anywhere from none of the gap to ...'), and name no group: "
+        "it tells the reader the search ran and what limited it.\n"
         "    If there is NO 'DRIVER:' line, the release established no source for the "
         "difference. Say nothing whatever about where it comes from: no group, no near "
         "miss, no remark that none could be found. Write the other points and stop. Never "
         "name a group that appears somewhere else in the analysis but not on a 'DRIVER:' "
         "line.\n\n"
         "(d) WHAT the score itself means, from the line beginning 'SCORE READING:', in the "
-        "unit the measure works in. If an earlier sentence has already used one of its "
+        "unit the measure works in -- but ONLY if there is no 'RANGES:' line, which already "
+        "says it. If an earlier sentence has already used one of its "
         "figures, drop the repeated figure rather than the point.\n\n"
         "If a line is missing, skip its point and write the rest.\n\n"
         "IF IT WILL NOT ALL FIT in four sentences, drop (d). Points (a), (b) and (c) are "
