@@ -354,7 +354,8 @@ export default function InteractiveGraph({
           <div className="w-72 rounded-xl border border-white/15 bg-ink-900/95 px-3 py-2 text-lg text-white/90 shadow-glowSm">
             <div className="block font-semibold text-white/95 mb-1">Hint</div>
             <div className="block text-white/80 leading-relaxed">
-              Click on either half of the histogram for explanation on unfairness.
+              Click anywhere on the chart for an explanation of the unfairness between the
+              two criteria sets.
             </div>
           </div>
         </div>,
@@ -364,7 +365,24 @@ export default function InteractiveGraph({
 
   return (
     <div
-      className="rounded-2xl border border-white/10 bg-white/5 p-5 shadow-glow overflow-visible relative h-full flex flex-col"
+      className={
+        'rounded-2xl border border-white/10 bg-white/5 p-5 shadow-glow overflow-visible relative h-full flex flex-col ' +
+        (explainable ? 'cursor-pointer' : '')
+      }
+      // The whole card is one target: hovering anywhere on it raises the hint,
+      // and clicking anywhere on it asks for the explanation. Nothing inside is
+      // a separate target, because there is only one explanation to give -- the
+      // gap between the two criteria sets.
+      onPointerDown={(e) => {
+        if (!onRequestExplanation) return;
+        // Primary button / primary touch only.
+        if ((e as any).button !== undefined && (e as any).button !== 0) return;
+        // Controls that live in the card are not part of the target.
+        if ((e.target as HTMLElement)?.closest?.('[data-no-explain]')) return;
+        // The index is passed for the prop's signature only: the explanation is
+        // of the gap, which is symmetric, so there is nothing for a click to pick.
+        handleHalfClick(0);
+      }}
       // Hint hover should cover the entire histogram card.
       onMouseEnter={() => setIsChartHovered(true)}
       onPointerEnter={() => setIsChartHovered(true)}
@@ -392,8 +410,10 @@ export default function InteractiveGraph({
 
           {interactive && (
             <div
-              className="absolute right-0 -top-5 flex items-center gap-2 text-white/65"
-              // Hovering the Interactive tooltip should NOT show the histogram hint.
+              data-no-explain
+              className="absolute right-0 -top-5 flex items-center gap-2 text-white/65 cursor-default"
+              // Hovering the Interactive tooltip should NOT show the histogram hint,
+              // and clicking it should not ask for an explanation -- hence data-no-explain.
               onMouseEnter={() => setSuppressHint(true)}
               onMouseLeave={() => setSuppressHint(false)}
               onPointerEnter={() => setSuppressHint(true)}
@@ -412,17 +432,6 @@ export default function InteractiveGraph({
       <div
         style={chartOffsetTop ? { marginTop: chartOffsetTop } : undefined}
         className="relative mt-4 grid grid-cols-1 sm:grid-cols-2 gap-1 overflow-visible"
-        // Allow clicking anywhere within the histogram area (including the gap/gray area)
-        // and route it to the correct criteria-set explanation.
-        onPointerDown={(e) => {
-          if (!onRequestExplanation) return;
-          // Only respond to primary button / primary touch.
-          if ((e as any).button !== undefined && (e as any).button !== 0) return;
-          const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
-          const localX = e.clientX - rect.left;
-          const idx = localX < rect.width / 2 ? 0 : 1;
-          handleHalfClick(idx);
-        }}
       >
 
         {data.categories.map((cat, i) => {
@@ -481,7 +490,9 @@ export default function InteractiveGraph({
           return (
             <div key={i} className="flex flex-col items-center">
               <div
-                className={`relative w-full rounded-2xl border border-white/10 bg-white/5 p-3 overflow-visible ${explainable ? "cursor-pointer" : "cursor-default"}`}
+                // No cursor of its own: the pointer is set on the card, which is what
+                // is clickable, and inherits down through here to the bars.
+                className="relative w-full rounded-2xl border border-white/10 bg-white/5 p-3 overflow-visible"
                 style={{ height: chartHeight + containerExtra }}
               >
                 <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-[72%] flex items-end justify-center gap-2">
@@ -492,7 +503,7 @@ export default function InteractiveGraph({
                         {formattedTrueV}
                       </div>
                       <div
-                        className={`w-full rounded-t-xl ${explainable ? "cursor-pointer" : "cursor-default"} transition-opacity hover:opacity-80 ${truthClass}`}
+                        className={`w-full rounded-t-xl ${truthClass}`}
                         style={{ height: `${hTruth}px` }}
                         onPointerEnter={() => {
                           setHoveredBarIndex(i);
@@ -549,7 +560,7 @@ export default function InteractiveGraph({
                       </>
                     )}
                     <div
-                      className={`w-full rounded-t-xl ${explainable ? "cursor-pointer" : "cursor-default"} transition-opacity hover:opacity-80 ${fillClass}`}
+                      className={`w-full rounded-t-xl ${fillClass}`}
                       style={{
                         height: `${h}px`,
                         backgroundImage: NOISY_HATCH,
