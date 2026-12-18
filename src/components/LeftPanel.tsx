@@ -860,7 +860,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         <div>
           <div className="flex items-center justify-between">
             <label className="label text-3xl font-extrabold text-white flex items-center gap-2">
-              Unfairness criteria set 1
+              Unfairness Criteria Set 1
               <Tooltip
                 label={
                   'These are the independencies we wish to hold for the data to be considered fair. ' +
@@ -987,7 +987,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         <div>
           <div className="flex items-center justify-between">
             <label className="label text-3xl font-extrabold text-white flex items-center gap-2">
-              Unfairness criteria set 2
+              Unfairness Criteria Set 2
               <Tooltip
                 label={
                   'These are the independencies we wish to hold for the data to be considered fair. ' +
