@@ -938,21 +938,16 @@ def explain(
     # any mechanism touched it, so this costs nothing: no budget, and no work
     # beyond an argmax over a list already in memory. It is NOT a DP release and
     # never leaves the machine (render_report marks it 'Admin check:', which the
-    # readability pass strips). It answers the admin's question -- did the
-    # mechanism find the right driver? -- which annotating only the released
-    # predicate with its true value could not: when the selection missed, the
-    # miss was invisible.
+    # readability pass strips). It states the noiseless top driver and its share,
+    # beside the released figures already on screen, so an admin can see for
+    # themselves how far the mechanism landed from the truth.
     if compare_to_truth and influences and scale:
-        _admin_true_driver(out, influences, predicates, df, cb, normalised, scale,
-                           released=est[0]["label"] if est else None,
-                           released_share=est[0].get("trueShare") if est else None,
-                           selected=rows[0]["label"] if rows else None)
+        _admin_true_driver(out, influences, predicates, df, cb, normalised, scale)
     return finish("driver" if est else "no_driver")
 
 
-def _admin_true_driver(out, influences, predicates, df, cb, normalised, scale,
-                       released, released_share, skipped=False, selected=None) -> None:
-    """Admin only: the noiseless top driver and the sentence comparing it with the release."""
+def _admin_true_driver(out, influences, predicates, df, cb, normalised, scale) -> None:
+    """Admin only: the group that carries most of the gap when no noise is added."""
     arr = np.asarray(influences, dtype=float)
     best = int(np.argmax(arr))
     bp = predicates[best]
@@ -967,8 +962,7 @@ def _admin_true_driver(out, influences, predicates, df, cb, normalised, scale,
         "relInfluence": true_share,
     }
     out["trueDriverReading"] = _true_driver_reading(
-        {"predicate": out["trueDriver"]["label"], "relInfluence": true_share},
-        released, released_share, skipped=skipped, selected=selected,
+        {"predicate": out["trueDriver"]["label"], "relInfluence": true_share}
     )
 
 
@@ -1128,41 +1122,19 @@ def _shared_condition(hi_criteria: list, lo_criteria: list) -> Optional[str]:
     return a if a and a == b else None
 
 
-def _true_driver_reading(
-    true_driver: dict,
-    released: Optional[str],
-    released_true_share: Optional[float],
-    skipped: bool = False,
-    selected: Optional[str] = None,
-) -> str:
-    """The admin-only line comparing what was released against what is true.
+def _true_driver_reading(true_driver: dict) -> str:
+    """The admin-only line: what the top driver is when no noise is added at all.
 
-    Three outcomes worth distinguishing, because they mean different things about
-    the mechanism rather than about the data: it found the right group, it found
-    the wrong one, or it found none when there was one to find. A fourth when the
-    search was skipped because the budget could not have found anything.
+    A plain statement of fact, with nothing about what the mechanism did with it.
+    It used to branch five ways on whether the selection had found this group,
+    missed it, or named another -- which reported on the algorithm rather than on
+    the data, and read as an apology. The released side of the comparison is on
+    screen beside this line anyway, so an admin can see for themselves whether
+    the two agree.
     """
-    name = true_driver["predicate"]
-    share = _pct1(true_driver["relInfluence"] * 100)
-    if skipped:
-        return f"Without noise: the top driver is {name} at {share}, which the search missed."
-
-    if released == name:
-        return f"Without noise: the same group at {share} of the gap -- the search found it."
-    if released is None and selected == name:
-        return (
-            f"Without noise: {name} is the top driver at {share} -- the search picked "
-            f"it but could not confirm its share."
-        )
-    if released is None:
-        return f"Without noise: {name} is the top driver at {share} -- the search named none."
-    other = (
-        f" (truly {_pct1(released_true_share * 100)})"
-        if released_true_share is not None else ""
-    )
     return (
-        f"Without noise: {name} is the top driver at {share} -- the search named "
-        f"{released}{other}."
+        f"Without noise, {true_driver['predicate']} explains "
+        f"{_pct1(true_driver['relInfluence'] * 100)} of the gap."
     )
 
 
@@ -1298,7 +1270,7 @@ def summary_paragraph(res: dict) -> str:
     2. where it comes from: the group, how much of the data it is, its share (Phase 3);
     3. how it does it: which set's disparity those rows move (Phase 3);
     4. what the scores mean in the measure's own unit;
-    then, in Admin mode, what the search would have found without noise.
+    then, in Admin mode, the top driver as it stands with no noise added.
     """
     reading = _plain_reading(res.get("higherCriteria"), res.get("lowerCriteria"))
     if reading:
