@@ -118,7 +118,9 @@ class ExplainRequest(BaseModel):
     # closed form from each measure's sensitivity, so Phase 2 needs no budget.
     stds: Optional[list[float]] = None
     epsilon: float = Field(..., gt=0.0)
-    k: int = Field(3, ge=1, le=10)
+    # One driver, named well. See the note on W_TOPK in dpxplain.py: at k=3 the
+    # true top driver was selected 18% of the time at eps=10, at k=1 it was 62%.
+    k: int = Field(1, ge=1, le=10)
     gamma: float = Field(0.95, gt=0.5, lt=1.0)
     tuple_k: Optional[int] = None
     # Admin mode. Adds the non-private group means and influences beside the

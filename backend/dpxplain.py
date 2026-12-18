@@ -123,16 +123,26 @@ except ImportError:  # pragma: no cover
 # With the rank intervals gone, what remains are the two steps the paper funds
 # equally (rho_Topk = rho_Influ), so they split the whole of Phase 3 the same
 # way, with the freed rank share folded in.
-W_TOPK = 0.40
-W_INFLU_CI = 0.40
-# The per-group means (see group_breakdown).  A new release over the data, not
-# post-processing, so it has to be paid for.  It is cheap for what it buys: the
-# groups partition the rows, so parallel composition makes the whole group-by
-# cost one epsilon rather than one per group.  A fifth of Phase 3 buys rates
-# accurate to a fraction of a percentage point on any group of reasonable size,
-# while costing the influence intervals 20% of their width.
-W_GROUPS = 0.20
-W_TOTAL = W_TOPK + W_INFLU_CI + W_GROUPS
+# Re-weighted when k dropped to 1. These shares are smaller than the 40/40 they
+# replace, and both steps still came out ahead: One-shot Top-k divides its share
+# by k, so k=1 at 0.25 gives a per-selection 0.25*eps against 0.40*eps/3 = 0.133*eps
+# before, and the influence interval's scale is sensitivity*k/eps, so 1/0.25 beats
+# 3/0.40 by the same near-2x. Naming one driver well is worth more than ranking
+# three badly -- measured, the true top driver was selected 18% of the time at k=3
+# and 62% at k=1, both at eps=10.
+W_TOPK = 0.30
+W_INFLU_CI = 0.35
+# The driver's own rates (see driver_breakdown): the outcome among the rows the
+# top-k selected, against everyone else. A new release, so it is paid for.
+#
+# There used to be a third share here, W_GROUPS, paying for a group-by over the
+# two compared attributes. It was dropped: the driver's own rates say the same
+# kind of thing about the rows that actually carry the gap, so printing both put
+# two rate-pairs in one short paragraph -- and the generic one was the half any
+# aggregate query could already answer. Its share went to the two steps that
+# decide whether a driver can be named at all.
+W_DRIVER = 0.35
+W_TOTAL = W_TOPK + W_INFLU_CI + W_DRIVER
 
 # An attribute with more distinct values than this is treated as non-categorical
 # and contributes no predicates.  Definition 3.3 requires dom(A) to be discrete,
@@ -500,91 +510,93 @@ def influence_intervals(
 # Section 4.4 -- putting it all together
 # --------------------------------------------------------------------------
 
-def group_breakdown(
+def driver_breakdown(
     df: pd.DataFrame,
-    criteria: list,
+    attr: str,
+    value: Any,
+    outcome: str,
     epsilon: float,
-    max_groups: int = MAX_DOMAIN_SIZE,
     with_truth: bool = False,
 ) -> Optional[dict]:
-    """Noisy mean of the outcome for each group of one criteria set's attribute.
+    """The outcome among the rows one predicate selects, against everyone else.
 
-    The paper's Phase 1 in miniature: a group-by aggregate released under DP.
-    The influence table says which rows carry the gap but never how large the
-    disparity actually is, which is the first thing a reader asks -- "unfairness
-    is higher across marital-status" means nothing until you see 44% against
-    10%.
+    Phase 3 names a driver; this says what is actually true of it. The driver
+    usually sits on a THIRD attribute -- comparing sex against marital-status,
+    the rows that carry the gap are relationship = 0 -- so the group-by over the
+    compared attributes cannot show it, and nothing else in the app can.
 
-    PRIVACY STATUS.  This is a NEW release over the data, not post-processing,
-    and it is paid for out of the explanation's epsilon (W_GROUPS).  Per group
-    the count and the sum are released at epsilon/2 each, so one group costs
-    epsilon; the groups partition the rows, so by parallel composition the whole
-    breakdown also costs epsilon, not epsilon per group.  Which values the
-    attribute takes, and the outcome's range, are read off the data and treated
-    as public -- the same observed-domain assumption build_predicate_space
-    already makes, and the same one the criteria editor makes by listing the
-    values a user can pick.
-
-    `with_truth` is admin mode. It adds each group's NON-PRIVATE mean and size
-    beside the released ones, so a reader can see how far the noise moved them.
-    Those are real values and are marked as such wherever they are rendered;
-    they are never produced unless the caller asks, and the caller only asks
-    when the user has admin mode on.
-
-    Returns None when the set names no usable (attribute, outcome) pair.
+    PRIVACY STATUS. A new release, paid for out of W_DRIVER. Which predicate to
+    ask about came from the DP top-k, so conditioning on it is post-processing;
+    the two cells here are a fresh query over the data and are not. Count and sum
+    go out at epsilon/2 each and the two cells partition the rows, so the whole
+    breakdown costs epsilon by parallel composition.
     """
-    if df is None or len(df) == 0 or not criteria or float(epsilon) <= 0:
+    if df is None or len(df) == 0 or attr not in df.columns or outcome not in df.columns:
         return None
-    c = list(criteria[0])
-    if len(c) < 2:
+    if float(epsilon) <= 0:
         return None
-    attr, outcome = str(c[0]), str(c[1])
-    if attr not in df.columns or outcome not in df.columns:
-        return None
-
     vals = pd.to_numeric(df[outcome], errors="coerce")
     if vals.isna().all():
         return None
     lo_v, hi_v = float(np.nanmin(vals)), float(np.nanmax(vals))
     span = max(1e-12, hi_v - lo_v)
 
-    groups = sorted(df[attr].dropna().unique().tolist(), key=str)
-    if len(groups) < 2 or len(groups) > max_groups:
-        return None
-
     eps_half = float(epsilon) / 2.0
-    b_cnt = 1.0 / eps_half
-    b_sum = span / eps_half
+    b_cnt, b_sum = 1.0 / eps_half, span / eps_half
+    arr = vals.to_numpy()
+    mask = (df[attr] == value).to_numpy()
 
-    rows: list = []
-    for g in groups:
-        mask = (df[attr] == g).to_numpy()
-        n = float(mask.sum())
-        total = float(np.nansum(vals.to_numpy()[mask]))
+    out: dict = {
+        "attribute": attr,
+        "value": str(value),
+        "outcome": outcome,
+        "isRate": abs(lo_v) < 1e-9 and abs(hi_v - 1.0) < 1e-9,
+        "epsilon": float(epsilon),
+    }
+    for key, m in (("inside", mask), ("outside", ~mask)):
+        n = float(m.sum())
+        total = float(np.nansum(arr[m]))
         n_hat = n + float(np.random.laplace(0.0, b_cnt))
         s_hat = total + float(np.random.laplace(0.0, b_sum))
         denom = max(1.0, n_hat)
-        row = {
-            "group": str(g),
-            "count": max(0.0, n_hat),
-            "mean": s_hat / denom,
-            # Expected absolute error of this group's mean: E|Lap(b)| = b, taken
-            # at this group's size, so small groups advertise their own noise.
-            "noise": b_sum / denom,
-        }
+        cell = {"count": max(0.0, n_hat), "mean": s_hat / denom, "noise": b_sum / denom}
         if with_truth:
-            row["trueCount"] = n
-            row["trueMean"] = (total / n) if n > 0 else 0.0
-        rows.append(row)
-    return {
-        "attribute": attr,
-        "outcome": outcome,
-        "outcomeRange": [lo_v, hi_v],
-        "isRate": abs(lo_v) < 1e-9 and abs(hi_v - 1.0) < 1e-9,
-        "epsilon": float(epsilon),
-        "hasTruth": bool(with_truth),
-        "groups": rows,
-    }
+            cell["trueMean"] = (total / n) if n > 0 else 0.0
+            cell["trueCount"] = n
+        out[key] = cell
+    return out
+
+
+# How a share of the gap is said in words. Deliberately coarse: the reader was
+# shown a two-ended interval once and found it unreadable, and a point estimate
+# would be a lie about a noisy release.
+_MAGNITUDE_BANDS = (
+    (0.15, "a small part"),
+    (0.35, "about a quarter"),
+    (0.65, "about half"),
+    (0.85, "most"),
+    (float("inf"), "almost all"),
+)
+
+
+def _magnitude_word(lo: float, hi: float) -> Optional[str]:
+    """One word for an interval, or None when the interval is too wide to earn one.
+
+    Both ends must fall in the same band. At eps=25 a driver's interval of
+    [50.0%, 58.3%] is 'about half'; at eps=5 the same driver comes back
+    [31.4%, 72.8%], which spans three bands and gets no word at all -- the
+    caller then names the driver without claiming a size.
+    """
+    def band(x):
+        for edge, word in _MAGNITUDE_BANDS:
+            if x <= edge:
+                return word
+        return _MAGNITUDE_BANDS[-1][1]
+
+    if lo is None or hi is None:
+        return None
+    a, b = band(max(0.0, float(lo))), band(max(0.0, float(hi)))
+    return a if a == b else None
 
 
 def _criteria_attrs(crit1: list, crit2: list) -> set:
@@ -606,7 +618,7 @@ def explain(
     std1: Optional[float],
     std2: Optional[float],
     epsilon: float,
-    k: int = 3,
+    k: int = 1,
     gamma: float = 0.95,
     tuple_k: Optional[int] = None,
     progress: Optional[Callable[[int, int], bool]] = None,
@@ -664,18 +676,16 @@ def explain(
         "budgetSplit": {
             "topk": float(epsilon) * W_TOPK / W_TOTAL,
             "influenceCI": float(epsilon) * W_INFLU_CI / W_TOTAL,
-            "groupMeans": float(epsilon) * W_GROUPS / W_TOTAL,
+            "driverGroups": float(epsilon) * W_DRIVER / W_TOTAL,
         },
         "aborted": False,
     }
 
-    # ---- How big is the disparity?  One group-by per criteria set. ----
-    # The two run over the same rows, so they compose sequentially and split the
-    # group share between them.
-    eps_each = out["budgetSplit"]["groupMeans"] / 2.0
     out["compareToTruth"] = bool(compare_to_truth)
-    out["groupsHigher"] = group_breakdown(df, hi_crit, eps_each, with_truth=compare_to_truth)
-    out["groupsLower"] = group_breakdown(df, lo_crit, eps_each, with_truth=compare_to_truth)
+    # Free: post-processing of the Phase-1 scores already on screen.
+    out["scoreReading"] = _score_reading(
+        measure_key, hi_val, lo_val, hi_crit, lo_crit, df, tuple_k
+    )
 
     # ---- Phase 3 ----
     predicates = build_predicate_space(df, _criteria_attrs(crit1, crit2))
@@ -769,6 +779,35 @@ def explain(
     # interval, then to the label, which keeps the order deterministic.
     rows.sort(key=lambda r: (-(r["influenceCI"][1]), -(r["influenceCI"][0]), r["predicate"]))
     out["rows"] = rows
+
+    # What is actually true of the rows Phase 3 named. Only asked when Phase 3
+    # established something: deciding whether to ask is post-processing of the
+    # influence intervals, which are already released. The share is reserved
+    # either way, so the budget does not depend on the data.
+    established = [r for r in rows if (r.get("relInfluenceCI") or [0, 0])[0] > 0]
+    if established:
+        top = established[0]
+        # Rows carry the predicate value as a string; the frame needs it typed,
+        # so go back to the Predicate the row came from.
+        raw = {(p.attr, str(p.value)): p.value for p in predicates}.get(
+            (top["attribute"], top["value"])
+        )
+        outcome_attr = None
+        for c in hi_crit or []:
+            c = list(c)
+            if len(c) >= 2:
+                outcome_attr = str(c[1])
+                break
+        if raw is not None and outcome_attr:
+            out["driverGroups"] = driver_breakdown(
+                df,
+                top["attribute"],
+                raw,
+                outcome_attr,
+                out["budgetSplit"]["driverGroups"],
+                with_truth=compare_to_truth,
+            )
+    out["driverReading"] = _driver_reading(out)
     return out
 
 
@@ -815,60 +854,143 @@ def _fmt_noise(v: float, is_rate: bool) -> str:
     return f"{p:.1g}%"
 
 
-def _render_groups(block: Optional[dict], max_shown: int = 4) -> list:
-    """The group-by as report lines: the extremes, and the noise on them.
+def _score_reading(
+    measure_key: str,
+    hi_val: float,
+    lo_val: float,
+    hi_criteria: list,
+    lo_criteria: list,
+    df: pd.DataFrame,
+    tuple_k: Optional[int] = None,
+) -> Optional[str]:
+    """What the released score MEANS, in the unit the measure actually works in.
 
-    Shows the highest and lowest groups rather than all of them -- a 40-value
-    attribute would bury the point. Choosing by the *noisy* means is
-    post-processing of this release and costs nothing further.
+    The four measures return four different kinds of number, and until this was
+    written the explanation never said which. A reader was told one set scored
+    higher than another and shown two group rates -- true of any aggregate query,
+    and silent about what the measure had computed.
+
+    All of it is post-processing of scores Phase 1 already released, so it costs
+    no further privacy budget. Domain sizes are read off the data and treated as
+    public, the same assumption build_predicate_space and driver_breakdown make.
     """
-    if not block or not block.get("groups"):
-        return []
-    rows = sorted(block["groups"], key=lambda r: r["mean"], reverse=True)
-    is_rate = bool(block.get("isRate"))
-    if len(rows) > max_shown:
-        half = max_shown // 2
-        shown = rows[:half] + rows[-half:]
-        elided = len(rows) - len(shown)
-    else:
-        shown, elided = rows, 0
+    def attr_of(criteria):
+        for c in criteria or []:
+            c = list(c)
+            if len(c) >= 2:
+                return str(c[0]), str(c[1])
+        return None
 
-    top, bottom = rows[0], rows[-1]
-    spread = top["mean"] - bottom["mean"]
-    noise = max(top["noise"], bottom["noise"])
+    hi = attr_of(hi_criteria)
+    lo = attr_of(lo_criteria)
+    if not hi or not lo:
+        return None
+    (hi_attr, outcome), (lo_attr, _) = hi, lo
 
-    L = [
-        f"{block['outcome']} by {block['attribute']} "
-        f"({len(rows)} groups, released under DP):"
-    ]
-    # No per-group true value here even in admin mode: the one comparison the
-    # reader needs is composed once, below, as the "Admin check" line. Printing
-    # a true value on every row gave the readability pass a dozen of them to
-    # choose from and it reliably quoted two or three. The full set stays in the
-    # structured result as trueMean, for the UI to render.
-    for r in shown:
-        L.append(
-            f"  {block['attribute']} = {r['group']}: "
-            f"{_fmt_group_value(r['mean'], is_rate)}  "
-            f"(about {r['count']:,.0f} rows, expected noise "
-            f"+/-{_fmt_noise(r['noise'], is_rate)})"
+    if measure_key == "repair_maxsat":
+        # The score is a raw count of rows that would have to change.
+        n = len(df)
+        return (
+            f"Making this data fair would mean changing about {max(0.0, hi_val):,.0f} of its "
+            f"{n:,} rows for {hi_attr}, against about {max(0.0, lo_val):,.0f} for {lo_attr}."
         )
-    if elided:
-        L.append(f"  ... {elided} more group(s) not shown")
-    L.append(
-        f"  Highest minus lowest: {_fmt_group_value(spread, is_rate)}, against an expected "
-        f"noise of about {_fmt_noise(noise, is_rate)} on each figure."
-    )
-    # Admin mode: ONE finished comparison sentence. Composed here for the same
-    # reason the "In plain words" line is -- asking the readability pass to pick
-    # which figure to check produced two comparisons as often as one.
-    if top.get("trueMean") is not None:
-        L.append(
-            f"  Admin check: the released {_fmt_group_value(top['mean'], is_rate)} for "
-            f"{block['attribute']} = {top['group']} against a true "
-            f"{_fmt_group_value(top['trueMean'], is_rate)}."
+
+    if measure_key == "mi_proxy_tvd":
+        # The measure returns 2 * TVD**2 (see proxy_mutual_information_tvd), so
+        # the total variation distance itself is sqrt(score / 2) -- the share of
+        # probability mass that would have to move for the two to be independent.
+        def tvd(x):
+            return math.sqrt(max(0.0, float(x)) / 2.0)
+        return (
+            f"About {tvd(hi_val) * 100:.1f}% of the outcomes would have to move for {hi_attr} "
+            f"and {outcome} to be unrelated, against about {tvd(lo_val) * 100:.1f}% for "
+            f"{lo_attr}."
         )
-    return L
+
+    if measure_key == "mutual_information_baseline":
+        # MI in nats, against the most it could possibly be for these domains:
+        # ln(min(|S|, |O|)).
+        try:
+            cap_hi = math.log(max(2, min(df[hi_attr].nunique(), df[outcome].nunique())))
+        except Exception:
+            return None
+        # As a share of the most MI these domains allow, ln(min(|S|,|O|)).  Not
+        # "percent of the uncertainty removed", which would need H(outcome) and a
+        # release to compute it; this denominator is a function of domain sizes
+        # only, and those are already treated as public.  Reported this way
+        # because the raw figure is in nats, a unit the reader has no reason to
+        # know -- and whose ceiling here, 0.69, is just ln 2 for a binary
+        # outcome, which looks arbitrary on screen and is really the 100% mark.
+        def share(x):
+            return max(0.0, float(x)) / cap_hi * 100.0
+        return (
+            f"Knowing {hi_attr} tells you about {share(hi_val):.1f}% of the most anything "
+            f"could tell you about {outcome}, against about {share(lo_val):.1f}% for "
+            f"{lo_attr}."
+        )
+
+    if measure_key == "tuple_contribution":
+        k = int(tuple_k or 200)
+        return (
+            f"The {k} most-responsible rows carry a combined imbalance of "
+            f"{float(hi_val):.4g} for {hi_attr}, against {float(lo_val):.4g} for {lo_attr}."
+        )
+
+    return None
+
+
+def _driver_reading(res: dict) -> str:
+    """The driver sentence, in every case including the case of no driver.
+
+    Four branches, because Phase 3 has four things it can honestly say:
+
+      * a driver whose interval sits inside one magnitude band -- name it, say
+        how much, and give its own rates;
+      * a driver whose interval is too wide for a band -- name it and give its
+        rates, but claim no size;
+      * nothing that clears zero -- say so. At these budgets that is roughly a
+        third of runs, and it is a finding, not a gap in the output;
+      * no Phase 3 at all (aborted, or no predicates) -- say nothing.
+
+    Composed here rather than left to the readability pass for the reason every
+    other line of this report is: the branch conditions are statistical, and a
+    model asked to pick between them picks wrong often enough to matter.
+    """
+    rows = res.get("rows") or []
+    if res.get("aborted") or not rows:
+        return ""
+
+    est = [r for r in rows if (r.get("relInfluenceCI") or [0, 0])[0] > 0]
+    if not est:
+        return (
+            "No single group stands out clearly enough to name as the source of this "
+            "difference."
+        )
+
+    top = est[0]
+    lo, hi = top["relInfluenceCI"]
+    word = _magnitude_word(lo, hi)
+    attr, value = top["attribute"], top["value"]
+
+    blk = res.get("driverGroups")
+    rates = ""
+    if blk and blk.get("inside") and blk.get("outside"):
+        is_rate = bool(blk.get("isRate"))
+        a = _fmt_group_value(blk["inside"]["mean"], is_rate)
+        b = _fmt_group_value(blk["outside"]["mean"], is_rate)
+        if is_rate:
+            rates = f": {a} of them have {blk['outcome']}, against {b} of everyone else"
+        else:
+            rates = (
+                f": their average {blk['outcome']} is {a}, against {b} for everyone else"
+            )
+
+    if word:
+        return (
+            f"Remove the rows where {attr} = {value} and {word} of the difference goes "
+            f"with them{rates}."
+        )
+    return f"The rows where {attr} = {value} carry part of this difference{rates}."
 
 
 def _plain_reading(hi_criteria: list, lo_criteria: list) -> Optional[str]:
@@ -1011,23 +1133,27 @@ def render_report(res: dict) -> str:
         reading = _plain_reading(hi_c, lo_c)
         if reading:
             L.append(f"In plain words: {reading}")
+        driver_line = res.get("driverReading")
+        if driver_line:
+            L.append(f"DRIVER: {driver_line}")
+            blk = res.get("driverGroups") or {}
+            inside = blk.get("inside") or {}
+            if inside.get("trueMean") is not None:
+                is_rate = bool(blk.get("isRate"))
+                L.append(
+                    f"Admin check: the released "
+                    f"{_fmt_group_value(inside['mean'], is_rate)} for "
+                    f"{blk['attribute']} = {blk['value']} against a true "
+                    f"{_fmt_group_value(inside['trueMean'], is_rate)}. "
+                    f"That true value is NOT a DP release."
+                )
+        score_line = res.get("scoreReading")
+        if score_line:
+            # Labelled so the readability pass can find it, and written as a whole
+            # sentence so that dropping the label leaves something grammatical.
+            L.append(f"SCORE READING: {score_line}")
         L.append("")
 
-    # NB: not g_hi/g_lo -- those are the gap CI bounds, bound above.
-    grp_hi = _render_groups(res.get("groupsHigher"))
-    grp_lo = _render_groups(res.get("groupsLower"))
-    if grp_hi or grp_lo:
-        L.append("HOW BIG THE DISPARITY IS")
-        if res.get("compareToTruth"):
-            L.append(
-                "Admin mode is on. The Admin check line below gives one released figure "
-                "against its true, non-private value. That true value is NOT a DP release."
-            )
-        L.extend(grp_hi)
-        if grp_hi and grp_lo:
-            L.append("")
-        L.extend(grp_lo)
-        L.append("")
     # The conclusion first. Everything below it is the working that supports it,
     # and the readability pass is told to keep this order.
     L.append("VERDICT")

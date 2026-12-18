@@ -342,7 +342,7 @@ export default function App() {
       values: [values[0] ?? 0, values[1] ?? 0],
       stds: graphData.stdValues ?? null,
       epsilon: eps,
-      k: 3,
+      k: 1,
       gamma: 0.95,
       tuple_k: key === "tuple_contribution" ? measures.tupleK : undefined,
       // Admin mode, same flag the measure run and the queries use. It adds the

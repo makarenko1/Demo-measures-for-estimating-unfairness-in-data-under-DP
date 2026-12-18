@@ -639,12 +639,19 @@ export default function InteractiveGraph({
                     <div>
                       <h3 className="text-2xl font-extrabold text-white">Explanation</h3>
                     </div>
-                    <button type="button" className="btn-secondary" onClick={closeExplanation}>
+                    {/* Lifted clear of the heading, and tighter than the shared
+                        .btn-secondary padding, which is sized for the main controls
+                        rather than for a corner dismiss. */}
+                    <button
+                      type="button"
+                      className="btn-secondary -mt-4 -mr-1 px-3 py-1.5"
+                      onClick={closeExplanation}
+                    >
                       Close
                     </button>
                   </div>
 
-                  <div className="mt-4">
+                  <div className="mt-1">
                     {isLoadingExplanation ? (
                       <div>
                         <p className="text-lg text-white/75">
@@ -726,7 +733,7 @@ function ExplanationView({
   isWriting: boolean;
   writeError: string;
 }) {
-  const body = 'text-base md:text-lg text-white/90 leading-relaxed whitespace-pre-wrap';
+  const body = 'text-xl md:text-2xl text-white/90 leading-relaxed whitespace-pre-wrap';
 
   if (isWriting) {
     return <p className="text-base text-white/55">Writing the explanation\u2026</p>;
