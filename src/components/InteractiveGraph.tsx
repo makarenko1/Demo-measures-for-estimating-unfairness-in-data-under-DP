@@ -71,6 +71,14 @@ export interface DpExplanation {
   aborted?: boolean;
   note?: string;
   report: string;
+  /** The whole explanation in at most three sentences, composed on the backend
+   *  from fixed templates; shown when no LLM paragraph is available, and always
+   *  in Admin mode (the LLM never sees the true values). */
+  summary?: string;
+  /** What this explanation cost in privacy budget (none when it was skipped). */
+  costLine?: string;
+  status?: string;
+  cached?: boolean;
 }
 
 /**
@@ -82,6 +90,7 @@ export interface BarGraphData {
   values: number[];          // Noisy values (with differential privacy)
   trueValues?: number[];     // Ground truth values (only in admin mode)
   stdValues?: (number | null)[]; // Std of the DP noise per bar (error bars)
+  runs?: number;             // How many releases each value averages (for the explanation's Phase 2)
   // Mean |release - truth| over the DP repetitions, with the observed range. Needs the
   // non-private value, so admin mode only. Consumed by the privacy-accuracy trade-off panel.
   measuredError?: { mean: number[]; min: number[]; max: number[]; runs: number } | null;
@@ -375,6 +384,11 @@ export default function InteractiveGraph({
       // gap between the two criteria sets.
       onPointerDown={(e) => {
         if (!onRequestExplanation) return;
+        // React re-dispatches events from portals to their React ancestors, so a
+        // press inside the explanation dialog (its Close button included) would
+        // otherwise land here and ask for a fresh explanation. Only presses whose
+        // DOM target is inside this card count.
+        if (!(e.currentTarget as HTMLElement).contains(e.target as Node)) return;
         // Primary button / primary touch only.
         if ((e as any).button !== undefined && (e as any).button !== 0) return;
         // Controls that live in the card are not part of the target.
@@ -738,8 +752,22 @@ function ExplanationView({
   if (isWriting) {
     return <p className="text-base text-white/55">Writing the explanation\u2026</p>;
   }
-  if (text) {
-    return <p className={body}>{text}</p>;
+  // In Admin mode the without-noise sentence is part of res.summary itself.
+  // The LLM paragraph is DP-only by construction, so in Admin mode the local
+  // summary (which carries the true share) is the one to show.
+  if (text && !res.compareToTruth) {
+    return (
+      <div>
+        <p className={body}>{text}</p>
+      </div>
+    );
+  }
+  if (res.summary) {
+    return (
+      <div>
+        <p className={body}>{res.summary}</p>
+      </div>
+    );
   }
 
   const gapLine =

@@ -329,8 +329,13 @@ export default function App() {
       results?.measures?.find((m: any) => m.title === title) ?? results?.measures?.[0];
     const key: MeasureKey = row?.measureKey ?? measures.selected;
 
+    // The explanation spends the budget set in Configuration. The released
+    // scores it explains (and their noise, for Phase 2) still come from the run
+    // on screen; only the new Phase-3 releases use this budget. Falls back to the
+    // run's budget if the field is empty or invalid.
+    const cfgEps = Number(config.epsilon);
     const runEps = Number(row?.epsilon);
-    const eps = Number.isFinite(runEps) && runEps > 0 ? runEps : Number(config.epsilon);
+    const eps = Number.isFinite(cfgEps) && cfgEps > 0 ? cfgEps : runEps;
     if (!Number.isFinite(eps) || eps <= 0) {
       throw new Error("Set a positive privacy budget \u03b5 in Configuration before asking for an explanation.");
     }
@@ -348,6 +353,8 @@ export default function App() {
       // Admin mode, same flag the measure run and the queries use. It adds the
       // true group means and influences beside the released ones.
       compare_to_truth: compareToTruth,
+      // The values on screen are means of this many releases (Phase 2 needs it).
+      runs: Math.max(1, Number(graphData.runs ?? row?.main?.runs ?? 1) || 1),
     };
 
     return (await apiExplainStreaming(payload, onProgress, signal)) as any;

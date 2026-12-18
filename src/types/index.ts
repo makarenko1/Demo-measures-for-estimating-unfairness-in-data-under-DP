@@ -20,6 +20,11 @@ export type MeasureResult = {
   // after a run, and both the trade-off curve and the explanation have to stay
   // anchored to the run they describe. Optional for responses that predate it.
   epsilon?: number;
+  /** Untruncated mean of the DP draws, and how many were averaged. The plotted
+   *  `values` are clipped at zero; these are not, and the explanation needs the
+   *  unclipped mean plus the count to size its confidence interval. */
+  rawValues?: number[];
+  runs?: number;
   main: BarGraphData;                        // Histogram data for the measure
   verification: BarGraphData;                // Kept for backward compatibility
 };

@@ -127,6 +127,9 @@ class ExplainRequest(BaseModel):
     # released ones, exactly as it does for the measure charts and the aggregate
     # queries. Off by default: a request that does not ask gets DP output only.
     compare_to_truth: bool = False
+    # How many independent releases were averaged into each value. Phase 2 needs
+    # it: the noise on a mean of `runs` releases is sqrt(runs) smaller.
+    runs: int = Field(1, ge=1)
     # Optional: the dataset. Normally omitted -- the backend reuses the frame
     # cached by the most recent /api/run.
     csv_text: str = ""
@@ -562,6 +565,7 @@ def run(req: RunRequest, request: Request):
                         # as further repetitions come in.
                         entry["main"]["stdValues"] = std_values
                         entry["main"]["measuredError"] = _measured_error(a)
+                        entry["main"]["runs"] = a["n"]
                         yield
 
                 def _repair_gen(idx):
@@ -661,6 +665,7 @@ def run(req: RunRequest, request: Request):
                         entry["main"]["values"] = [_truncate_negative(a["sum"][k] / n) for k in (0, 1)]
                         entry["main"]["trueValues"] = a["true"]
                         entry["main"]["measuredError"] = _measured_error(a)
+                        entry["main"]["runs"] = a["n"]
                         yield
 
                 step_gens = [
@@ -795,6 +800,19 @@ def run(req: RunRequest, request: Request):
     return StreamingResponse(generate(), media_type="application/x-ndjson")
 
 
+_EXPLAIN_CACHE: dict = {}
+
+
+def _explain_cache_key(req: "ExplainRequest", df: pd.DataFrame) -> str:
+    """Everything the released explanation depends on, the data included."""
+    try:
+        fp = str(int(pd.util.hash_pandas_object(df, index=False).sum()))
+    except Exception:  # pragma: no cover
+        fp = f"{id(df)}:{len(df)}"
+    fields = req.model_dump(exclude={"csv_text"}) if hasattr(req, "model_dump") else req.dict(exclude={"csv_text"})
+    return fp + "|" + json.dumps(fields, sort_keys=True, default=str)
+
+
 @app.post("/api/explain")
 def explain(req: ExplainRequest):
     """Explain the gap between the two criteria sets with adapted DPXPlain.
@@ -860,7 +878,18 @@ def explain(req: ExplainRequest):
                     tuple_k=req.tuple_k,
                     progress=progress,
                     compare_to_truth=req.compare_to_truth,
+                    runs=int(req.runs),
                 )
+
+            # Same question, same answer. A repeated click (or a re-opened dialog)
+            # replays the release it already made instead of drawing fresh noise:
+            # answering one question twice spends the budget twice, and averaging
+            # the answers would wear the noise away.
+            ck = _explain_cache_key(req, df)
+            hit = _EXPLAIN_CACHE.get(ck)
+            if hit is not None:
+                yield json.dumps({"result": dict(hit, cached=True)}) + "\n"
+                return
 
             th = threading.Thread(target=work, daemon=True)
             th.start()
@@ -880,6 +909,10 @@ def explain(req: ExplainRequest):
             # readability pass all state the same conclusion.
             res["verdict"] = dpxplain.verdict(res)
             res["report"] = dpxplain.render_report(res)
+            if not res.get("aborted"):
+                _EXPLAIN_CACHE[ck] = res
+                while len(_EXPLAIN_CACHE) > 128:
+                    _EXPLAIN_CACHE.pop(next(iter(_EXPLAIN_CACHE)))
             yield json.dumps({"result": res}) + "\n"
         except Exception as e:  # pragma: no cover - surfaced to the UI
             traceback.print_exc()

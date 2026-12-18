@@ -29,7 +29,7 @@ def _get_gemini_key(api_key: Optional[str] = None) -> Optional[str]:
     )
 
 
-def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_prompt: str) -> str:
+def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_prompt: str, temperature: float = 0.4) -> str:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     headers = {
         "x-goog-api-key": api_key,
@@ -46,7 +46,7 @@ def _gemini_generate_text(*, api_key: str, model: str, system_prompt: str, user_
             }
         ],
         "generationConfig": {
-            "temperature": 0.4,
+            "temperature": temperature,
             "maxOutputTokens": 16000,
         },
     }
@@ -472,17 +472,29 @@ def analyze_unfair_tuples_gpt4(*args, **kwargs) -> str:
 # ---------------------------------------------------------------------------
 
 _EXPLAIN_SYSTEM = (
-    "You explain differentially private fairness measurements in simple English. "
-    "Use short sentences. Avoid jargon. Output one paragraph. "
-    "Never invent data you were not given, and never describe individual records. "
-    "Be explicit when the privacy noise is too large to draw a conclusion. "
-    "You write for someone who knows their data by its attributes -- its column "
-    "names -- and knows nothing about how the measurement works, so you say whether "
-    "the data is unfair and which attribute that sits in, and nothing about the "
-    "method. You may say what the finding means for them; you may not add a number, "
-    "a cause, a mechanism, a recommendation, or any claim about the data that the "
-    "input does not already state."
+    "You rewrite a short, differentially private explanation of a fairness comparison into "
+    "plain English. The comparison is between two sets of fairness criteria evaluated on the "
+    "same data; it says which set shows more disparity, whether that difference survives the "
+    "privacy noise, and where it comes from. You copy the sentences you are given, with their "
+    "figures, and add nothing: no number, cause, mechanism, caveat, recommendation or "
+    "conclusion that the input does not already state, and never anything about individual "
+    "records."
 )
+
+
+def strip_non_private(report_text: str) -> str:
+    """Drop the Admin-mode lines (true, non-private values) before the text leaves the machine.
+
+    render_report marks them: a line starting with 'Admin check:' or containing
+    'true value'. Everything else in the report is a DP release or a public
+    parameter, which is what makes sending it to a third party post-processing.
+    """
+    keep = []
+    for line in (report_text or "").splitlines():
+        if line.strip().startswith("Admin check:") or "true value" in line or "(true share" in line:
+            continue
+        keep.append(line)
+    return "\n".join(keep)
 
 
 _NUM_RE = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
@@ -553,6 +565,9 @@ def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
     is now mandatory, a refusal is not a dead end: the caller falls back to the
     locally computed report, which is the same explanation without the prose.
     """
+    # Admin mode adds true values to the report; they are not DP releases and do
+    # not go to a third party. The local summary still shows them.
+    report_text = strip_non_private(report_text)
     key = _get_gemini_key(api_key)
     if not key:
         raise RuntimeError(
@@ -563,7 +578,7 @@ def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
     user_prompt = (
         "Below is a differentially private analysis of unfairness in a dataset, produced by "
         "the DPXPlain algorithm.\n\n"
-        "Write ONE paragraph of plain English -- EXACTLY THREE SENTENCES, under about 70 "
+        "Write ONE paragraph of plain English -- AT MOST FOUR SENTENCES, under about 70 "
         "words in total -- for someone who has not read any of this and does not know how it "
         "was computed. They know their data by its ATTRIBUTES, the column names, and by "
         "nothing else. Your paragraph is the whole explanation they get, so every sentence "
@@ -582,19 +597,18 @@ def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
         "maybe nor harden a 'carry part of' into a share. This is the sentence that says "
         "WHERE the difference comes from, and nothing else in the analysis can say it, so it "
         "matters more than anything else you write.\n\n"
-        "SENTENCE THREE. The analysis contains a line beginning 'SCORE READING:'. What "
+        "SENTENCE THREE. If the analysis contains a line beginning 'HOW:', what follows is a "
+        "finished sentence saying how those rows carry the difference -- which criteria "
+        "set's disparity they add to or mask. Give it as your third, as it stands, dropping "
+        "the label. If there is no such line, skip this sentence.\n\n"
+        "LAST SENTENCE. The analysis contains a line beginning 'SCORE READING:'. What "
         "follows that label is a finished sentence saying what the measure's number actually "
-        "is, in the unit the measure works in. Give it as your third, as it stands, dropping "
-        "the label. If it repeats a figure sentence two already used, cut the repeated "
+        "is, in the unit the measure works in. Give it last, as it stands, dropping the "
+        "label. If it repeats a figure an earlier sentence already used, cut the repeated "
         "figure rather than the sentence.\n\n"
         "If a line is missing, skip its sentence and write the ones you have.\n\n"
-        "ADMIN. If the text contains a line beginning 'Admin check:' -- that is admin mode, "
-        "where the true, non-private figures are yours to use -- you MUST carry it over, as "
-        "a bracket right after the figure it concerns in sentence two, in exactly this "
-        "compact form: '<figure> (true <figure>)'. Nothing longer. Use only the two figures "
-        "that line gives. If there is no 'Admin check:' line, say nothing whatever about "
-        "true values or accuracy.\n\n"
-        "THEN STOP. Those three sentences are your whole output, in order. Do not add a "
+        "Say nothing whatever about true values or accuracy.\n\n"
+        "THEN STOP. Those sentences are your whole output, in order. Do not add a "
         "fourth of any kind: no summary, no caveat, no restating, nothing about what the "
         "reader may now conclude. The analysis below says a great deal more than this, and "
         "you are deliberately not passing it on.\n\n"
@@ -612,15 +626,15 @@ def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
         "4. Do not speculate, do not suggest actions, and attribute nothing to the data that "
         "the text below does not already say.\n"
         "5. No preamble such as 'Here is the explanation', no headings, no bullet or "
-        "numbered lists, and never the words 'DRIVER' or 'SCORE READING'. Start with the "
+        "numbered lists, and never the words 'DRIVER', 'HOW' or 'SCORE READING' as labels. Start with the "
         "explanation itself.\n"
         "6. These words must not appear in your output in any form, even where the text "
         "below uses them: predicate, candidate, interval, confidence interval, relative "
-        "influence, rank, top-k, phase, budget, epsilon, DPXPlain. Do not name the measure, "
-        "do not restate the two unfairness scores or the size of the gap between them, do "
-        "not say how many candidates were examined, do not advise raising the privacy "
-        "budget or using a larger dataset, and do not remark that an ordering is "
-        "provisional.\n\n"
+        "influence, rank, top-k, phase, DPXPlain. The one exception is the DRIVER sentence: "
+        "when it mentions the privacy budget, copy it as it stands, and never state a budget value. "
+        "Do not name the measure, do not restate the two unfairness scores or the size of "
+        "the gap between them, do not say how many candidates were examined, and do not "
+        "remark that an ordering is provisional.\n\n"
         "--- ANALYSIS ---\n"
         f"{report_text}\n"
         "--- END ---"
@@ -642,7 +656,8 @@ def write_explanation(report_text: str, api_key: Optional[str] = None) -> str:
                 "Copy the numbers exactly this time."
             )
         out = _gemini_generate_text(
-            api_key=key, model=model, system_prompt=_EXPLAIN_SYSTEM, user_prompt=prompt
+            api_key=key, model=model, system_prompt=_EXPLAIN_SYSTEM, user_prompt=prompt,
+            temperature=0.0,
         ).strip()
         last_bad = _invented_numbers(report_text, out)
         if not last_bad:

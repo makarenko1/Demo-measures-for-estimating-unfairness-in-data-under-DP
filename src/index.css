@@ -319,6 +319,16 @@
     color: #475569; /* slate-600 */
   }
 
+  /* Amber marks text that is NOT a differentially private release -- the
+     "without noise" admin line, the Repair cost warning, a failed write.
+     amber-200 is tuned for a dark card and all but vanishes on a light one,
+     so light mode gets the dark end of the same hue rather than a grey. */
+  .theme-light .text-amber-200\/70,
+  .theme-light .text-amber-200\/75,
+  .theme-light .text-amber-200\/80 {
+    color: #92400e; /* amber-800 */
+  }
+
   .theme-light .muted {
     @apply text-slate-600;
   }
@@ -642,6 +652,21 @@
   .theme-light .bg-ink-900\/95 *,
   .theme-light .bg-ink-950\/95 * {
     color: #0f172a !important;
+  }
+
+  /* ...except amber, which is not decoration here: inside the explanation
+     dialog it marks text that is NOT a differentially private release -- the
+     "without noise" admin line, a failed write, the Repair cost warning. The
+     blanket rule above is `.bg-ink-950/95 *` with !important, so a selector of
+     equal specificity loses to it; naming the container as well wins, and the
+     line keeps reading as a warning rather than as body text. */
+  .theme-light .bg-ink-900\/95 .text-amber-200\/70,
+  .theme-light .bg-ink-900\/95 .text-amber-200\/75,
+  .theme-light .bg-ink-900\/95 .text-amber-200\/80,
+  .theme-light .bg-ink-950\/95 .text-amber-200\/70,
+  .theme-light .bg-ink-950\/95 .text-amber-200\/75,
+  .theme-light .bg-ink-950\/95 .text-amber-200\/80 {
+    color: #92400e !important; /* amber-800 */
   }
 
   /* Remove dark overlay behind explanation in light mode */
