@@ -1145,14 +1145,14 @@ def _true_driver_reading(
     name = true_driver["predicate"]
     share = _pct1(true_driver["relInfluence"] * 100)
     if skipped:
-        return f"Without noise: the top driver is {name} at {share}, too small to find here."
+        return f"Without noise: the top driver is {name} at {share}, which the search missed."
 
     if released == name:
         return f"Without noise: the same group at {share} of the gap -- the search found it."
     if released is None and selected == name:
         return (
-            f"Without noise: {name} is the top driver at {share} -- picked, but not "
-            f"confirmed at this budget."
+            f"Without noise: {name} is the top driver at {share} -- the search picked "
+            f"it but could not confirm its share."
         )
     if released is None:
         return f"Without noise: {name} is the top driver at {share} -- the search named none."
@@ -1198,17 +1198,21 @@ def _driver_reading(res: dict) -> str:
     rows = res["rows"]
     est = [r for r in rows if (r.get("shareCI") or [0, 0])[0] > 0]
     if not est:
-        top = rows[0]
-        size = _rows_phrase(top.get("rowShare"))
-        if (top.get("shareCI") or [0, 0])[1] < 0:
+        # An interval entirely BELOW zero is a finding in its own right: those
+        # rows demonstrably narrow the difference, and that is established, so it
+        # is said. An interval that straddles zero establishes nothing -- naming
+        # the group anyway ("the strongest candidate is X, but we cannot tell")
+        # puts a name in front of the reader that the release does not support,
+        # and a name is what they remember. So nothing is said at all, and the
+        # paragraph is one sentence shorter.
+        damp = [r for r in rows if (r.get("shareCI") or [0, 0])[1] < 0]
+        if damp:
+            top = damp[0]
             return (
-                f"The rows where {top['label']} ({size}) work against it: removing them "
-                f"would widen the difference."
+                f"The rows where {top['label']} ({_rows_phrase(top.get('rowShare'))}) work "
+                f"against it: removing them would widen the difference."
             )
-        return (
-            f"The strongest candidate is {top['label']} ({size}), but its share cannot be "
-            f"pinned down at this privacy budget."
-        )
+        return ""
 
     top = est[0]
     lo, hi = top["shareCI"]
@@ -1220,8 +1224,11 @@ def _driver_reading(res: dict) -> str:
         if (res.get("compareToTruth") and truth is not None and not res.get("trueDriverReading"))
         else ""
     )
-    w_lo, w_hi = _band_word(lo), _band_word(hi)
-    amount = w_lo if w_lo == w_hi else f"{w_lo} to {w_hi}"
+    # The share is stated at the LOWER end of its interval rather than as a
+    # range. That end is what the release establishes -- the true share is at
+    # least this -- so it can be said flatly without claiming more than is known.
+    # Both ends remain in rows[].shareCI for anyone who wants them.
+    amount = _band_word(lo)
     frac = top.get("rowShare")
     # "just" when the rows carry at least three times their weight in the gap.
     # Three, not two: at two the qualifier fired on one click and not the next
@@ -1393,7 +1400,8 @@ def render_report(res: dict) -> str:
 
     L.append("VERDICT")
     L.append(f"1. {v['gapLine']}")
-    L.append(f"2. {v['causeLine']}")
+    if (v.get("causeLine") or "").strip():
+        L.append(f"2. {v['causeLine']}")
     L.append("")
     L.append("HOW FAR TO TRUST THE ORDERING")
     runs = int(res.get("runs") or 1)
@@ -1404,24 +1412,23 @@ def render_report(res: dict) -> str:
            "and it includes zero -- the noise alone could have produced what you see.")
     )
     L.append("")
-    L.append("COST")
-    L.append(_cost_line(res))
-    L.append("")
 
-    rows = res.get("rows") or []
-    if rows:
+    # Only groups the release actually established. A row whose interval straddles
+    # zero is left out entirely rather than listed with a caveat: this text is the
+    # writer's only input, and a named group on the page is a named group it may
+    # reach for, whatever the caveat beside it says.
+    shown = [r for r in (res.get("rows") or [])
+             if (r.get("shareCI") or [0, 0])[0] > 0 or (r.get("shareCI") or [0, 0])[1] < 0]
+    if shown:
         L.append("WHAT EXPLAINS IT")
         L.append(
-            f"All {res['predicateSpaceSize']} candidate predicates were scored. The share of "
-            f"the gap is given as a {gamma_pct} interval."
+            f"Every candidate group was scored. The share of the gap is given as a "
+            f"{gamma_pct} interval."
         )
-        for i, r in enumerate(rows, 1):
+        for i, r in enumerate(shown, 1):
             sh = r.get("shareCI")
             sh_s = f"[{_pct(sh[0])}, {_pct(sh[1])}]" if sh else "n/a"
             tru = r.get("trueShare")
             true_s = f", true value {_pct(tru)}" if tru is not None else ""
             L.append(f"{i}. {r['label']}: share of the gap {sh_s}{true_s}")
-            if sh and sh[0] <= 0 <= sh[1]:
-                L.append("     This interval spans zero, so at this budget the data does not "
-                         "establish that this group moves the gap at all.")
     return "\n".join(L)
