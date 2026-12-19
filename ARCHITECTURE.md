@@ -99,7 +99,7 @@ App (Main orchestrator; owns the single epsilon/iterations config)
 ├── Logo (app mark, left of the title)
 ├── LeftPanel (Configuration, selectors & results display)
 │   ├── Dataset upload
-│   ├── Unfairness Criteria Set 1 / 2
+│   ├── Fairness Criteria Set 1 / 2
 │   ├── ConfigPanel      (the one privacy budget + iteration count)
 │   ├── SelectorRow x4   (one measure at a time, radio)
 │   ├── InteractiveGraph (selected measure's result)
