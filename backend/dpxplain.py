@@ -1067,14 +1067,14 @@ def _score_reading(
     # The condition both sets share, if any ("given complications"). Dropping it
     # turned a conditional statement into an unconditional one.
     cond = _shared_condition(hi_criteria, lo_criteria)
-    among = f" among rows with the same {cond}" if cond else ""
+    among = f" given {cond}" if cond else ""
 
     if measure_key == "repair_maxsat":
         # The score is a raw count of rows that would have to change.
         n = len(df)
         return (
-            f"Making {outcome} independent of {hi_attr}{among} would mean changing about "
-            f"{max(0.0, hi_val):,.0f} of {n:,} rows, against {max(0.0, lo_val):,.0f} for "
+            f"Making {outcome} independent of {hi_attr}{among} requires changing about "
+            f"{max(0.0, hi_val):,.0f} of {n:,} rows, compared to {max(0.0, lo_val):,.0f} for "
             f"{lo_attr}."
         )
 
@@ -1085,8 +1085,8 @@ def _score_reading(
         def tvd(x):
             return math.sqrt(max(0.0, float(x)) / 2.0)
         return (
-            f"Making {outcome} unrelated to {hi_attr}{among} would mean changing about "
-            f"{_pct1(tvd(hi_val) * 100)} of its values, against {_pct1(tvd(lo_val) * 100)} "
+            f"Making {outcome} independent of {hi_attr}{among} requires changing about "
+            f"{_pct1(tvd(hi_val) * 100)} of its values, compared to {_pct1(tvd(lo_val) * 100)} "
             f"for {lo_attr}."
         )
 
@@ -1107,16 +1107,15 @@ def _score_reading(
         def share(x):
             return max(0.0, float(x)) / cap_hi * 100.0
         return (
-            f"Knowing {hi_attr} tells you about {_pct1(share(hi_val))} of the most anything "
-            f"could tell you about {outcome}{among}, against {_pct1(share(lo_val))} for "
-            f"{lo_attr}."
+            f"{hi_attr} carries about {_pct1(share(hi_val))} of the maximum possible information "
+            f"about {outcome}{among}, compared to {_pct1(share(lo_val))} for {lo_attr}."
         )
 
     if measure_key == "tuple_contribution":
         k = int(tuple_k or 200)
         return (
-            f"The {k} most-responsible rows carry a combined imbalance of "
-            f"{float(hi_val):.4g} for {hi_attr}{among}, against {float(lo_val):.4g} for {lo_attr}."
+            f"The {k} rows that contribute most to the violation have a combined imbalance of "
+            f"{float(hi_val):.4g} for {hi_attr}{among}, compared to {float(lo_val):.4g} for {lo_attr}."
         )
 
     return None
@@ -1145,7 +1144,7 @@ def _true_driver_reading(true_driver: dict) -> str:
     the two agree.
     """
     return (
-        f"Without noise, {_nb(true_driver['predicate'])} explains "
+        f"Without noise, the rows with {_nb(true_driver['predicate'])} explain "
         f"{_pct1(true_driver['relInfluence'] * 100)} of the gap."
     )
 
@@ -1210,31 +1209,30 @@ def _ranges_reading(
         return None
     (hi_attr, outcome), (lo_attr, _) = hi, lo
     cond = _shared_condition(hi_criteria, lo_criteria)
-    among = f" (among rows with the same {cond})" if cond else ""
+    # The condition is stated once, in the conclusion that opens the paragraph.
     collapsed = []
 
     def span(a: str, b: str, unit: str = "") -> str:
         collapsed.append(a == b)
         return f"{a}{unit}" if a == b else f"{a}{_RANGE_DASH}{b}{unit}"
 
-    def lead() -> str:
-        # When the noise is too small to show at the printed precision, there are
-        # no ranges to speak of -- say that instead of labelling points "ranges".
-        return ("Even allowing for the privacy noise, " if all(collapsed)
-                else "Allowing for the privacy noise (95% ranges), ")
+    def tail() -> str:
+        # The confidence level closes the sentence. When the noise is too small
+        # to show at the printed precision there are no ranges, only values.
+        return "." if all(collapsed) else ", with 95% confidence."
 
     if measure_key == "repair_maxsat":
         n = len(df)
         r = lambda x: span(f"{math.floor(max(0.0, x[0])):,.0f}", f"{math.ceil(max(0.0, x[1])):,.0f}")
         hi_s, lo_s = r(hi_rng), r(lo_rng)
-        return (f"{lead()}making {outcome} independent of {hi_attr}{among} would mean changing "
-                f"{hi_s} of {n:,} rows, against {lo_s} for {lo_attr}.")
+        return (f"Making {outcome} independent of {hi_attr} requires changing "
+                f"{hi_s} of {n:,} rows, compared to {lo_s} for {lo_attr}{tail()}")
     if measure_key == "mi_proxy_tvd":
         t = lambda v: math.sqrt(max(0.0, float(v)) / 2.0) * 100.0
         r = lambda x: span(f"{t(x[0]):.1f}", f"{t(x[1]):.1f}", "%")
         hi_s, lo_s = r(hi_rng), r(lo_rng)
-        return (f"{lead()}making {outcome} unrelated to {hi_attr}{among} would mean changing "
-                f"{hi_s} of its values, against {lo_s} for {lo_attr}.")
+        return (f"Making {outcome} independent of {hi_attr} requires changing "
+                f"{hi_s} of its values, compared to {lo_s} for {lo_attr}{tail()}")
     if measure_key == "mutual_information_baseline":
         try:
             cap = math.log(max(2, min(df[hi_attr].nunique(), df[outcome].nunique())))
@@ -1243,14 +1241,14 @@ def _ranges_reading(
         s = lambda v: max(0.0, float(v)) / cap * 100.0
         r = lambda x: span(f"{s(x[0]):.1f}", f"{s(x[1]):.1f}", "%")
         hi_s, lo_s = r(hi_rng), r(lo_rng)
-        return (f"{lead()}knowing {hi_attr} tells you {hi_s} of the most anything could tell "
-                f"you about {outcome}{among}, against {lo_s} for {lo_attr}.")
+        return (f"The attribute {hi_attr} carries {hi_s} of the maximum possible information "
+                f"about {outcome}, compared to {lo_s} for {lo_attr}{tail()}")
     if measure_key == "tuple_contribution":
         k = int(tuple_k) if tuple_k else 200
         r = lambda x: span(f"{max(0.0, x[0]):.4g}", f"{max(0.0, x[1]):.4g}")
         hi_s, lo_s = r(hi_rng), r(lo_rng)
-        return (f"{lead()}the {k} most-responsible rows carry a combined imbalance of "
-                f"{hi_s} for {hi_attr}{among}, against {lo_s} for {lo_attr}.")
+        return (f"The {k} rows that contribute most to the violation have a combined "
+                f"imbalance of {hi_s} for {hi_attr}, compared to {lo_s} for {lo_attr}{tail()}")
     return None
 
 
@@ -1258,14 +1256,15 @@ def _meaning_reading(res: dict) -> str:
     """What the two ranges mean for the comparison -- the Phase-2 verdict, explained."""
     rh, rl = res.get("scoreRanges", {}).get("higher"), res.get("scoreRanges", {}).get("lower")
     overlap = bool(rh and rl and rh[0] <= rl[1])
-    if (res.get("rangesReading") or "").startswith("Even allowing"):
-        return ("So the gap is not the privacy noise." if res.get("questionHolds")
-                else "Even so, the gap could be the privacy noise alone.")
+    if "with 95% confidence" not in (res.get("rangesReading") or ""):
+        # No visible ranges (the noise is below the printed precision): the
+        # conclusion already says what the comparison shows.
+        return ""
     if not res.get("questionHolds"):
-        return "The ranges overlap: the gap could be the privacy noise alone."
+        return "These ranges overlap."
     if overlap:
-        return "The ranges touch, but the gap between them still clears the privacy noise."
-    return "The ranges do not overlap: the gap is not the privacy noise."
+        return "These ranges overlap slightly, but the gap is still larger than the privacy noise."
+    return "These ranges do not overlap."
 
 
 def _share_span(lo: float, hi: float) -> str:
@@ -1306,36 +1305,30 @@ def _driver_reading(res: dict) -> str:
         sh = top.get("shareCI") or [0, 0]
         size = f"{_data_pct(top.get('rowShare'))} of the data"
         if est:
-            return (f"Even so, the rows where {_nb(top['label'])} ({size}) clearly push the two "
-                    f"apart: removing them would narrow the difference.")
+            return (f"The rows with {_nb(top['label'])} ({size}) increase the difference, "
+                    f"and removing them would reduce it.")
         if sh[1] < 0:
-            return (f"The rows where {_nb(top['label'])} ({size}) pull the two together: "
-                    f"removing them would widen the difference.")
-        return "No single group can be singled out either."
+            return (f"The rows with {_nb(top['label'])} ({size}) reduce the difference, "
+                    f"and removing them would increase it.")
+        return "No group of rows explains a significant share of the difference."
     if not est:
         top = rows[0]
         sh = top.get("shareCI") or [0, 0]
         if sh[1] < 0:
             # Entirely below zero: those rows demonstrably narrow the gap.
             return (
-                f"Removing the rows where {_nb(top['label'])} ({_data_pct(top.get('rowShare'))} of "
+                f"Removing the rows with {_nb(top['label'])} ({_data_pct(top.get('rowShare'))} of "
                 f"the data) would widen the gap by {_share_span(-sh[1], -sh[0])}."
             )
-        # Straddles zero: say what that interval means, without naming a group the
-        # release does not support (a name is what the reader would remember).
-        upto = "all of it" if sh[1] >= 1.0 else f"{min(100, int(math.ceil(sh[1] * 20)) * 5)}% of it"
-        return (
-            f"No single group can be singled out: the most promising one could explain "
-            f"anywhere from none of the gap to {upto}."
-        )
+        # Straddles zero: name no group the release does not support (a name is
+        # what the reader would remember).
+        return "No group of rows explains a significant share of the gap."
 
     top = est[0]
     lo, hi = top["shareCI"]
     frac = top.get("rowShare")
-    # "just" when the rows carry at least three times their weight in the gap.
-    just = "just " if (frac is not None and lo >= 3.0 * frac) else ""
     return (
-        f"Removing the rows where {_nb(top['label'])}, {just}{_data_pct(frac)} of the data, would "
+        f"Removing the rows with {_nb(top['label'])} ({_data_pct(frac)} of the data) would "
         f"close {_share_span(lo, hi)} of the gap."
     )
 
@@ -1357,16 +1350,16 @@ def _mechanism_reading(res: dict) -> str:
     a_up, a_down = a[0] > 0, a[1] < 0
     b_up, b_down = b[0] > 0, b[1] < 0
     if a_up and b_down:
-        return (f"They add to the disparity across {hi_attr} and mask some of it across "
+        return (f"These rows increase the disparity across {hi_attr} and reduce it across "
                 f"{lo_attr}.")
     if b_down:
-        return f"They mask disparity across {lo_attr}, which would otherwise be higher."
+        return f"These rows reduce the disparity across {lo_attr}."
     if a_up and b_up:
-        return f"They add to the disparity across both, more across {hi_attr}."
+        return f"These rows increase the disparity across both, more across {hi_attr}."
     if a_up:
-        return f"They add to the disparity across {hi_attr}."
+        return f"These rows increase the disparity across {hi_attr}."
     if a_down:
-        return f"They lower the disparity across {hi_attr}, and more across {lo_attr}."
+        return f"These rows reduce the disparity across {hi_attr}, and more across {lo_attr}."
     return ""
 
 
@@ -1386,31 +1379,60 @@ def _plain_reading(hi_criteria: list, lo_criteria: list) -> Optional[str]:
     if hi_attr == lo_attr:
         return None
     cond = _shared_condition(hi_criteria, lo_criteria)
-    among = f" among rows with the same {cond}" if cond else ""
-    return f"There is higher disparity in {outcome} across {hi_attr} than across {lo_attr}{among}."
+    among = f" given {cond}" if cond else ""
+    return f"There is more disparity in {outcome} across {hi_attr} than across {lo_attr}{among}."
+
+
+def _conclusion(res: dict) -> str:
+    """The opening sentence: which way the comparison goes, and whether it holds.
+
+    Stated first so the reader gets the verdict before the figures behind it.
+    When the gap may be noise, the direction is attributed to the released
+    scores rather than to the data.
+    """
+    holds = bool(res.get("questionHolds"))
+    hi_c, lo_c = res.get("higherCriteria"), res.get("lowerCriteria")
+    hi, lo = _first_pair(hi_c), _first_pair(lo_c)
+    if hi and lo and hi[0] != lo[0]:
+        (hi_attr, outcome), (lo_attr, _) = hi, lo
+        cond = _shared_condition(hi_c, lo_c)
+        among = f" given {cond}" if cond else ""
+        comparison = f"more disparity in {outcome} across {hi_attr} than across {lo_attr}{among}"
+        if holds:
+            return f"There is {comparison}, and the gap is not caused by the privacy noise."
+        return f"The released scores show {comparison}, but the gap may be caused by the privacy noise."
+    hl, ll = res.get("higherLabel", "One criteria set"), res.get("lowerLabel", "the other")
+    if holds:
+        return f"{hl} shows more unfairness than {ll}, and the gap is not caused by the privacy noise."
+    return f"{hl} scores higher than {ll}, but the gap may be caused by the privacy noise."
 
 
 def summary_paragraph(res: dict) -> str:
-    """The explanation, built on DPXPlain's intervals and what they mean:
+    """The explanation, conclusion first, built on DPXPlain's intervals:
 
-    1. each set's score as a 95% range in the measure's unit (Phase 2's inputs);
-    2. what those ranges mean: whether the difference survives the noise (Phase 2);
+    1. the conclusion: which way the comparison goes and whether the gap holds
+       against the privacy noise (Phase 2);
+    2. the evidence: each set's score as a 95% range in the measure's unit, and
+       whether the two ranges overlap;
     3. where it comes from: the share of the gap the group's rows would close, or
-       what it means that no group can be singled out (Phase 3);
+       that no group explains a significant share (Phase 3);
     4. how those rows carry it (Phase 3), when that is clear;
     then, in Admin mode, the top driver as it stands with no noise added.
     """
+    parts = [_conclusion(res)]
     if res.get("rangesReading"):
-        parts = [res["rangesReading"], _meaning_reading(res)]
-    else:
-        reading = _plain_reading(res.get("higherCriteria"), res.get("lowerCriteria"))
-        base = reading[:-1] if reading else (
-            f"{res.get('higherLabel', 'One criteria set')} scored higher than {res.get('lowerLabel', 'the other')}")
-        parts = [f"{base}, and that is very likely real (95% confidence)." if res.get("questionHolds")
-                 else f"{base}, but that could be the privacy noise alone."]
-        if res.get("scoreReading"):
-            parts.append(res["scoreReading"])
-    for line in (res.get("driverReading") or _driver_reading(res), res.get("mechanismReading")):
+        ranges, evidence = res["rangesReading"], _meaning_reading(res)
+        if evidence and ranges.endswith("."):
+            # One sentence: the figures, then what the ranges show.
+            ranges = f"{ranges[:-1]}, and {evidence[:1].lower()}{evidence[1:]}"
+        parts.append(ranges)
+    elif res.get("scoreReading"):
+        parts.append(res["scoreReading"])
+    driver = res.get("driverReading") or _driver_reading(res)
+    if driver and res.get("questionHolds") and driver.startswith("No group of rows"):
+        # The gap is real, but nothing in the data accounts for it: a contrast.
+        driver = "However, n" + driver[1:]
+    for line in (driver, res.get("mechanismReading")):
         if line:
             parts.append(line)
     if res.get("note"):
@@ -1446,9 +1468,9 @@ def verdict(res: dict) -> dict:
         "status": res.get("status"),
     }
     out["gapLine"] = (
-        "The difference is very likely real (95% confidence)."
+        "The difference is significant at 95% confidence."
         if out["gapHolds"] else
-        "The difference could be the privacy noise alone."
+        "The difference may be caused by the privacy noise."
     )
     if res.get("note"):
         out["causeLine"] = res["note"]

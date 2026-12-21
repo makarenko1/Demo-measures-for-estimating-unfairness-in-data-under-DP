@@ -226,6 +226,7 @@ function SelectorSegments<T extends string>({
   ariaLabel,
   colClass = 'auto-cols-fr',
   evenly = false,
+  accent = 'violet',
 }: {
   value: T;
   onChange: (v: T) => void;
@@ -240,19 +241,28 @@ function SelectorSegments<T extends string>({
    *  than forcing one width on all of them. Buttons still share a height,
    *  because the row stretches them. */
   evenly?: boolean;
+  /** Light theme only: the tint of the selected option, matched to the colour of
+   *  the Run button it feeds (violet for measures, emerald for verification). */
+  accent?: 'violet' | 'emerald';
 }) {
   // Separate outlined buttons on the card's own background, rather than tiles in
   // a shared trough: the gaps between them are the card showing through. The
   // selected one fills with the same grey the selected tab uses. The two still
   // read apart because the shapes differ -- the tabs are one continuous bar with
   // an underline, these are discrete boxes with space between them.
-  const outline = isLight ? 'border-slate-300' : 'border-white/20';
+  // Both themes: options with a hairline border, and the selected one tinted in
+  // the accent colour rather than filled grey, so the choice reads at a glance.
+  // The accent matches the Run button the picker feeds.
   const active = isLight
-    ? 'bg-slate-900/[0.08] text-slate-900'
-    : 'bg-white/10 text-white';
+    ? accent === 'emerald'
+      ? 'bg-emerald-50 border-emerald-500 text-emerald-800 ring-1 ring-emerald-500/40 shadow-sm'
+      : 'bg-violet-50 border-violet-500 text-violet-800 ring-1 ring-violet-500/40 shadow-sm'
+    : accent === 'emerald'
+      ? 'bg-emerald-400/15 border-emerald-400 text-emerald-100 ring-1 ring-emerald-400/40'
+      : 'bg-violet-400/15 border-violet-400 text-violet-100 ring-1 ring-violet-400/40';
   const idle = isLight
-    ? 'bg-transparent text-slate-600 hover:bg-slate-900/[0.03] hover:text-slate-900'
-    : 'bg-transparent text-white/60 hover:bg-white/5 hover:text-white/90';
+    ? 'bg-white border-slate-200 text-slate-600 shadow-sm hover:border-slate-300 hover:text-slate-900'
+    : 'bg-white/[0.03] border-white/15 text-white/70 hover:border-white/30 hover:text-white';
   return (
     <div className="mt-4 flex justify-center">
       <div
@@ -273,7 +283,6 @@ function SelectorSegments<T extends string>({
           className={
             'min-w-0 min-h-[78px] px-4 py-2 text-2xl font-semibold leading-tight rounded-2xl ' +
             'border flex items-center justify-center transition-colors ' +
-            outline + ' ' +
             (value === o.key ? active : idle)
           }
         >
@@ -293,29 +302,32 @@ function SelectorSegments<T extends string>({
 }
 
 /**
- * The centralized configuration panel: one privacy budget, one repetition count.
+ * The centralized configuration panel: one privacy budget, plus k for the
+ * Contribution-based measure.
  *
  * Everything differentially private in the app spends from the epsilon set
  * here -- the selected measure, the selected model, the aggregate queries, and
- * the DPXPlain explanation. The iteration count only affects the parts whose
- * spread has to be measured rather than derived; the measures' own error bars
- * come from their sensitivity in closed form and are exact at one iteration.
+ * the DPXPlain explanation. The repetition count is not a control: it only
+ * repeats each computation so the spread of the noise can be shown, and every
+ * repetition spends epsilon again, so exposing it would let the real privacy
+ * cost change without the user seeing it. It stays at its default (5).
+ *
+ * k is always shown, so the full set of parameters is visible up front, and is
+ * labelled with the one measure that uses it.
  */
 function ConfigPanel({
   config,
   setConfig,
   tupleK,
   onTupleKChange,
-  showTupleK,
 }: {
   config: AppConfigState;
   setConfig: (v: AppConfigState) => void;
   tupleK: number;
   onTupleKChange: (v: number) => void;
-  showTupleK: boolean;
 }) {
   const inputCls =
-    'w-44 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white ' +
+    'cfg-input w-44 px-3 py-2 rounded-xl bg-slate-900/40 border border-white/10 text-white ' +
     'placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-xl';
 
   return (
@@ -329,7 +341,8 @@ function ConfigPanel({
               'trade-off between privacy and accuracy. Smaller ε means stronger privacy and a ' +
               'noisier result; larger ε means a more accurate result and weaker privacy. ' +
               'Every private step in the app — the measure, the model, the aggregate queries ' +
-              'and the explanation — spends this budget, and it is applied per iteration.'
+              'and the explanation — spends this budget. Each result is computed five times to ' +
+              'show the spread of the noise, and the budget is applied to each run.'
             }
           >
             <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
@@ -348,45 +361,25 @@ function ConfigPanel({
 
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span className="text-2xl font-semibold text-white/65">Iterations</span>
-          <Tooltip label="Number of times the differentially-private computation is repeated. Results are averaged, and for the models the standard deviation across runs is reported.">
+          <span className="text-2xl font-semibold text-white/65">k (for Contribution-based measure)</span>
+          <Tooltip label="Used only by the Contribution-based measure: k is the number of top-contributing tuples it includes (higher k uses more tuples, typically reducing variance but increasing computation).">
             <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
           </Tooltip>
         </div>
         <input
           type="number"
           min={1}
-          step={1}
-          placeholder="e.g., 5"
-          value={config.iterations}
-          onChange={(e) => setConfig({ ...config, iterations: e.target.value })}
+          value={tupleK}
+          onChange={(e) => onTupleKChange(parseInt(e.target.value) || 1)}
           className={inputCls}
         />
       </div>
-
-      {showTupleK && (
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-2xl font-semibold text-white/65">k value</span>
-            <Tooltip label="k is the number of top-contributing tuples used to approximate the Contribution-based measure (higher k uses more tuples, typically reducing variance but increasing computation).">
-              <HelpCircle className="w-6 h-6 text-white/50 hover:text-white" />
-            </Tooltip>
-          </div>
-          <input
-            type="number"
-            min={1}
-            value={tupleK}
-            onChange={(e) => onTupleKChange(parseInt(e.target.value) || 1)}
-            className={inputCls}
-          />
-        </div>
-      )}
     </div>
   );
 }
 
 const selectClass =
-  'criteria-select px-2 py-1 rounded-lg bg-slate-900/70 text-white border border-white/20 text-base ' +
+  'criteria-select w-40 px-2 py-1 rounded-lg bg-slate-900/70 text-white border border-white/20 text-base ' +
   'focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70';
 
 
@@ -815,9 +808,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             {/* preview */}
             <div className="mt-3">
               <div className="text-lg font-semibold text-white/80 mb-2">Preview (first rows)</div>
-              <div ref={previewRef} className="max-h-36 overflow-auto rounded-xl border border-white/10 bg-ink-900/40">
+              <div ref={previewRef} className="preview-box max-h-36 overflow-auto rounded-xl border border-white/10 bg-ink-900/40">
                 <table className="min-w-full text-xs">
-                  <thead className="sticky top-0 bg-ink-900/70 backdrop-blur">
+                  <thead className="preview-head sticky top-0 bg-ink-900/70 backdrop-blur">
                     <tr>
                       {dataset.columns.map((c) => (
                         <th
@@ -831,7 +824,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
                   </thead>
                   <tbody>
                     {dataset.previewRows.map((r, idx) => (
-                      <tr key={idx} className="odd:bg-slate-900/[0.03]">
+                      <tr key={idx} className="preview-row odd:bg-slate-900/[0.03]">
                         {dataset.columns.map((_, j) => (
                           <td key={j} className="px-2 py-2 text-white/75 border-b border-white/5 align-top">
                             {r[j] ?? ''}
@@ -854,8 +847,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
         )}
       </div>
 
-      {/* Criteria builder */}
-      <div className="mt-6 space-y-4">
+      {/* Criteria builder: the two sets side by side, so they read as the pair
+          being compared (stacked on narrow screens). */}
+      <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         {/* Criteria set 1 */}
         <div>
           <div className="flex items-center justify-between">
@@ -873,7 +867,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           </div>
 
           <div className="flex items-center gap-2 mt-2">
-            <input type="text" readOnly value={criteria1Text} placeholder="Click + to add criteria" className="input" />
+            <input type="text" readOnly value={criteria1Text} placeholder="Click + to add criteria" className="input !text-xl" />
             <button
               type="button"
               className="btn-secondary px-3 py-3"
@@ -1000,7 +994,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
           </div>
 
           <div className="flex items-center gap-2 mt-2">
-            <input type="text" readOnly value={criteria2Text} placeholder="Click + to add criteria" className="input" />
+            <input type="text" readOnly value={criteria2Text} placeholder="Click + to add criteria" className="input !text-xl" />
             <button
               type="button"
               className="btn-secondary px-3 py-3"
@@ -1114,18 +1108,11 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       {/* Centralized configuration */}
       <div className="mt-6">
         <h3 className="text-3xl font-extrabold text-white">Configuration</h3>
-        <p className="mt-1 text-2xl text-white/90 section-instruction">
-          <span className="text-white/65">
-            Set the privacy budget and the number of iterations once. Everything below spends
-            them: the measure, the model, the aggregate queries and the explanations.
-          </span>
-        </p>
         <ConfigPanel
           config={config}
           setConfig={setConfig}
           tupleK={measures.tupleK}
           onTupleKChange={(v) => setMeasures({ ...measures, tupleK: v })}
-          showTupleK={measures.selected === 'tuple_contribution'}
         />
       </div>
 
@@ -1154,9 +1141,9 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
       {/* Measures */}
       <div className="mt-6">
         <div>
-          <h3 className="text-3xl font-extrabold text-white">Measure Estimation</h3>
+          <h3 className="text-3xl font-extrabold text-white">Choose Measure to Estimate</h3>
           <p className="mt-1 text-2xl text-white/90 section-instruction">
-            <span className="text-white/65">Choose a measure for estimating the unfairness.</span>
+            <span className="text-white/65">Select one to quantify the unfairness of each criteria set.</span>
           </p>
         </div>
 
@@ -1181,7 +1168,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             title={!canRunMeasures && !runningMeasures ? 'Upload a dataset and add at least one criterion to each set' : undefined}
           >
             <PlayIcon spinning={runningMeasures} />
-            {runningMeasures ? 'Stop Measures' : 'Run Measures'}
+            {runningMeasures ? 'Stop Measure' : 'Run Measure'}
           </button>
           {!canRunMeasures && !runningMeasures && (
             <p className="mt-2 text-base text-white/55">
@@ -1275,6 +1262,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
               }
             }}
             options={VERIFY_OPTIONS}
+            accent="emerald"
           />
         </div>
 
@@ -1320,7 +1308,7 @@ const fileInputRef = useRef<HTMLInputElement | null>(null);
             title={!canRunModels && !runningModels ? 'Upload a dataset and add at least one criterion to each set' : undefined}
           >
             <PlayIcon spinning={runningModels} />
-            {runningModels ? 'Stop Models' : 'Run Models'}
+            {runningModels ? 'Stop Model' : 'Run Model'}
           </button>
           {!canRunModels && !runningModels && (
             <p className="mt-2 text-base text-white/55">
@@ -1538,7 +1526,7 @@ function QueryWindow({
 function PlayIcon({ spinning }: { spinning: boolean }) {
   return (
     <span className={spinning ? 'animate-spin' : ''}>
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
         <path d="M8 5v14l11-7L8 5z" fill="currentColor" opacity="0.95" />
       </svg>
     </span>

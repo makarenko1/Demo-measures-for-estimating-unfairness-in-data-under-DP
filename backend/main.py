@@ -937,10 +937,11 @@ def explain(req: ExplainRequest):
 
 @app.post("/api/explain/text")
 def explain_text(req: ExplainTextRequest):
-    """Write the paragraph shown for a finished DPXPlain explanation.
+    """Optional LLM rewrite of a finished DPXPlain explanation.
 
-    Not optional: the UI calls this for every explanation and shows the result
-    above the table. The input is already a DP release, so this is
+    Off by default: the UI shows the deterministic paragraph composed in
+    dpxplain.summary_paragraph, and calls this only when built with
+    VITE_LLM_EXPLANATIONS=1. The input is already a DP release, so this is
     post-processing: it spends no privacy budget and exposes no record. If it
     fails, the caller falls back to the locally computed report.
     """

@@ -17,6 +17,12 @@ import { HelpCircle } from 'lucide-react';
 import Tooltip from './Tooltip';
 import { apiWriteExplanation } from '../api';
 
+/** Explanations are deterministic: the paragraph is composed on the backend from
+ *  fixed templates over the DP release (res.summary), so every sentence follows
+ *  from a released figure and the same release always reads the same. The LLM
+ *  rewrite is kept behind VITE_LLM_EXPLANATIONS=1 and is off by default. */
+const USE_LLM_EXPLANATIONS = import.meta.env.VITE_LLM_EXPLANATIONS === '1';
+
 /**
  * One row of the DPXPlain explanation table: a predicate and a confidence
  * interval for its relative influence on the gap.  Definition 4.11 of the paper
@@ -71,9 +77,10 @@ export interface DpExplanation {
   aborted?: boolean;
   note?: string;
   report: string;
-  /** The whole explanation in at most three sentences, composed on the backend
-   *  from fixed templates; shown when no LLM paragraph is available, and always
-   *  in Admin mode (the LLM never sees the true values). */
+  /** The whole explanation, conclusion first, composed on the backend from
+   *  fixed templates over the DP release. This is the text shown (an optional
+   *  LLM rewrite replaces it only when VITE_LLM_EXPLANATIONS=1, and never in
+   *  Admin mode, since the LLM never sees the true values). */
   summary?: string;
   /** What this explanation cost in privacy budget (none when it was skipped). */
   costLine?: string;
@@ -248,10 +255,10 @@ export default function InteractiveGraph({
         controller.signal
       );
       setExplanation(res);
-      // Mandatory second step: the paragraph the reader actually reads. Kept out
-      // of /api/explain so the progress bar for predicate scoring finishes first
-      // and this gets its own status line.
-      if (res?.report) {
+      // Optional second step (off by default): an LLM rewrite of the paragraph.
+      // Kept out of /api/explain so the progress bar for predicate scoring
+      // finishes first and this gets its own status line.
+      if (res?.report && USE_LLM_EXPLANATIONS) {
         setIsWriting(true);
         try {
           const w = await apiWriteExplanation(res.report, controller.signal);
@@ -665,7 +672,8 @@ export default function InteractiveGraph({
                     </button>
                   </div>
 
-                  <div className="mt-1">
+                  {/* A clear gap under the heading, so the paragraph starts as its own block. */}
+                  <div className="mt-4">
                     {isLoadingExplanation ? (
                       <div>
                         <p className="text-lg text-white/75">
@@ -750,7 +758,7 @@ function ExplanationView({
   const body = 'text-xl md:text-2xl text-white/90 leading-relaxed whitespace-pre-wrap';
 
   if (isWriting) {
-    return <p className="text-base text-white/55">Writing the explanation\u2026</p>;
+    return <p className="text-base text-white/55">Writing the explanation…</p>;
   }
   // In Admin mode the without-noise sentence is part of res.summary itself.
   // The LLM paragraph is DP-only by construction, so in Admin mode the local

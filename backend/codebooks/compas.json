@@ -1,0 +1,178 @@
+{
+ "name": "ProPublica COMPAS (label-encoded; non-numeric columns in sorted string order as sklearn LabelEncoder assigns them, numeric columns in numeric order, NaN last)",
+ "source": "https://github.com/propublica/compas-analysis",
+ "columns": [
+  "id",
+  "name",
+  "first",
+  "last",
+  "compas_screening_date",
+  "sex",
+  "dob",
+  "age",
+  "age_cat",
+  "race",
+  "juv_fel_count",
+  "decile_score",
+  "juv_misd_count",
+  "juv_other_count",
+  "priors_count",
+  "days_b_screening_arrest",
+  "c_jail_in",
+  "c_jail_out",
+  "c_case_number",
+  "c_offense_date",
+  "c_arrest_date",
+  "c_days_from_compas",
+  "c_charge_degree",
+  "c_charge_desc",
+  "is_recid",
+  "num_r_cases",
+  "r_case_number",
+  "r_charge_degree",
+  "r_days_from_arrest",
+  "r_offense_date",
+  "r_charge_desc",
+  "r_jail_in",
+  "r_jail_out",
+  "is_violent_recid",
+  "num_vr_cases",
+  "vr_case_number",
+  "vr_charge_degree",
+  "vr_offense_date",
+  "vr_charge_desc",
+  "v_type_of_assessment",
+  "v_decile_score",
+  "v_score_text",
+  "v_screening_date",
+  "type_of_assessment",
+  "decile_score.1",
+  "score_text",
+  "screening_date"
+ ],
+ "explain_exclude": [
+  "first",
+  "last",
+  "dob"
+ ],
+ "labels": {
+  "sex": [
+   "Female",
+   "Male"
+  ],
+  "age_cat": [
+   "25 - 45",
+   "Greater than 45",
+   "Less than 25"
+  ],
+  "race": [
+   "African-American",
+   "Asian",
+   "Caucasian",
+   "Hispanic",
+   "Native American",
+   "Other"
+  ],
+  "decile_score": [
+   "-1",
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7",
+   "8",
+   "9",
+   "10"
+  ],
+  "c_charge_degree": [
+   "F",
+   "M",
+   "O"
+  ],
+  "is_recid": [
+   "-1",
+   "0",
+   "1"
+  ],
+  "num_r_cases": [
+   "nan"
+  ],
+  "r_charge_degree": [
+   "F",
+   "M",
+   "O"
+  ],
+  "num_vr_cases": [
+   "nan"
+  ],
+  "vr_charge_degree": [
+   "(F1)",
+   "(F2)",
+   "(F3)",
+   "(F5)",
+   "(F6)",
+   "(F7)",
+   "(M1)",
+   "(M2)",
+   "(MO3)",
+   "nan"
+  ],
+  "v_type_of_assessment": [
+   "Risk of Violence"
+  ],
+  "v_decile_score": [
+   "-1",
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7",
+   "8",
+   "9",
+   "10"
+  ],
+  "v_score_text": [
+   "High",
+   "Low",
+   "Medium",
+   "nan"
+  ],
+  "type_of_assessment": [
+   "Risk of Recidivism"
+  ],
+  "decile_score.1": [
+   "-1",
+   "1",
+   "2",
+   "3",
+   "4",
+   "5",
+   "6",
+   "7",
+   "8",
+   "9",
+   "10"
+  ],
+  "score_text": [
+   "High",
+   "Low",
+   "Medium",
+   "nan"
+  ]
+ },
+ "same_variable": [
+  [
+   "decile_score",
+   "decile_score.1"
+  ],
+  [
+   "compas_screening_date",
+   "v_screening_date",
+   "screening_date"
+  ]
+ ]
+}

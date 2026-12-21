@@ -363,7 +363,7 @@ export default function App() {
   return (
     <div className={theme === 'dark' ? 'theme-dark' : 'theme-light'}>
       <div className={theme === 'dark' ? 'min-h-screen bg-aurora' : 'min-h-screen bg-slate-100'}>
-        <div className={theme === 'dark' ? 'min-h-screen bg-ink-950/70' : 'min-h-screen bg-white'}>
+        <div className={theme === 'dark' ? 'min-h-screen bg-ink-950/70' : 'min-h-screen page-light'}>
         {/* Header section */}
         <header className="px-6 py-6">
           <div className="mx-auto max-w-7xl">
@@ -372,7 +372,7 @@ export default function App() {
                 <Logo
                   size={64}
                   isLight={theme === 'light'}
-                  className="shrink-0 drop-shadow-[0_6px_18px_rgba(255,79,216,0.25)]"
+                  className="shrink-0 drop-shadow-[0_6px_16px_rgba(139,92,246,0.30)]"
                 />
                 <h1 className="text-3xl md:text-5xl font-extrabold tracking-tight">
                   <span className="brand-gradient">EquiPriv</span>

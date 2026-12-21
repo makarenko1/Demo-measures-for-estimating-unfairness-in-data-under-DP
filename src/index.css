@@ -47,25 +47,24 @@
   .btn-secondary {
     @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-2xl text-white border border-white/10 bg-white/5 hover:bg-white/10;
   }
+  /* Run buttons: solid gradients with white text, the same on both themes.
+     Violet for the measures, emerald for verification, matching the tint of
+     the option selected above each button. */
   .btn-run {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-2xl text-white border border-white/10;
-    background: linear-gradient(90deg, rgba(255,79,216,0.75), rgba(168,85,247,0.55), rgba(34,211,238,0.45));
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.10), 0 18px 50px rgba(0,0,0,0.45);
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-[1.75rem] text-white border border-transparent;
+    background: linear-gradient(90deg, #6366f1, #a855f7 55%, #ec4899);
+    box-shadow: 0 10px 28px rgba(168,85,247,0.30);
   }
-  .btn-run:hover {
-    background: linear-gradient(90deg, rgba(255,79,216,0.88), rgba(168,85,247,0.68), rgba(34,211,238,0.55));
-  }
+  .btn-run:hover { filter: brightness(1.06); }
   .btn-run:disabled {
     @apply opacity-50 cursor-not-allowed;
   }
   .btn-run-models {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-2xl text-white border border-white/10;
-    background: linear-gradient(90deg, rgba(34,197,94,0.75), rgba(34,197,94,0.55), rgba(234,88,12,0.45));
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.10), 0 18px 50px rgba(0,0,0,0.45);
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-[1.75rem] text-white border border-transparent;
+    background: linear-gradient(90deg, #059669, #10b981 55%, #14b8a6);
+    box-shadow: 0 10px 28px rgba(16,185,129,0.26);
   }
-  .btn-run-models:hover {
-    background: linear-gradient(90deg, rgba(34,197,94,0.88), rgba(34,197,94,0.68), rgba(234,88,12,0.55));
-  }
+  .btn-run-models:hover { filter: brightness(1.06); }
   .btn-run-models:disabled {
     @apply opacity-50 cursor-not-allowed;
   }
@@ -348,16 +347,6 @@
       0 10px 30px rgba(15,23,42,0.18);
   }
 
-  .theme-light .btn-run {
-    background: linear-gradient(
-      90deg,
-      rgba(255,79,216,0.7),
-      rgba(168,85,247,0.55),
-      rgba(34,211,238,0.45)
-    );
-    box-shadow: 0 0 0 1px rgba(15,23,42,0.06),
-      0 10px 30px rgba(15,23,42,0.18);
-  }
 }
 
 
@@ -698,4 +687,96 @@
     font-size: 1.05rem;
     line-height: 1.6;
   }
+}
+
+/* ------------------------------------------------------------------------
+   Light theme refresh: white surfaces instead of grey fills, hairline borders,
+   visible form fields, and solid run buttons with white text.
+   ------------------------------------------------------------------------ */
+@layer utilities {
+  .theme-light .glass-card {
+    background: #ffffff !important;
+    border-color: #e2e8f0 !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.04), 0 12px 32px rgba(15,23,42,0.06) !important;
+    backdrop-filter: none !important;
+  }
+
+  /* Nested panels (file info, criteria builder, configuration, admin row). */
+  .theme-light .bg-slate-900\/5 {
+    background-color: #ffffff !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.04);
+  }
+  .theme-light .border-white\/10,
+  .theme-light .border-white\/15,
+  .theme-light .border-white\/20 { border-color: #dbe1ea !important; }
+
+  /* Form fields: white, with a border that shows on a white panel. */
+  .theme-light .input,
+  .theme-light .cfg-input {
+    background-color: #ffffff !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+    box-shadow: inset 0 1px 2px rgba(15,23,42,0.05);
+  }
+  .theme-light .input:focus,
+  .theme-light .cfg-input:focus {
+    border-color: #8b5cf6 !important;
+    box-shadow: 0 0 0 3px rgba(139,92,246,0.18);
+  }
+
+  /* Secondary buttons (Remove, +, Add, Close). */
+  .theme-light .btn-secondary {
+    background-color: #ffffff !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.06);
+  }
+  .theme-light .btn-secondary:hover { background-color: #f8fafc !important; }
+
+  /* Dataset preview: a plain table with hairline rules, no grey bands. */
+  .theme-light .preview-box { background-color: #ffffff !important; }
+  .theme-light .preview-head { background-color: #ffffff !important; }
+  .theme-light .preview-head th { color: #64748b !important; border-color: #e2e8f0 !important; }
+  .theme-light .preview-row { background-color: transparent !important; }
+  .theme-light .preview-row td { color: #1e293b !important; border-color: #f1f5f9 !important; }
+
+  /* Criteria chips. */
+  .theme-light .pill {
+    background-color: #f5f3ff !important;
+    border-color: #ddd6fe !important;
+    color: #4c1d95 !important;
+  }
+
+  /* Run buttons keep their white text (the generic .text-white remap above
+     would otherwise darken it) and get a lighter shadow on white. */
+  .theme-light .btn-run,
+  .theme-light .btn-run-models { color: #ffffff !important; }
+  .theme-light .btn-run { box-shadow: 0 8px 22px rgba(168,85,247,0.28) !important; }
+  .theme-light .btn-run-models { box-shadow: 0 8px 22px rgba(16,185,129,0.26) !important; }
+}
+
+/* Light page: white with a faint brand tint in the top corners. */
+.page-light {
+  background:
+    radial-gradient(900px circle at 0% 0%, rgba(14,165,233,0.07), transparent 45%),
+    radial-gradient(900px circle at 100% 0%, rgba(236,72,153,0.06), transparent 45%),
+    #ffffff;
+}
+
+/* Dark theme counterparts of the light-theme refresh, so both themes share the
+   same accents: violet criteria chips and clearly bordered form fields. */
+.theme-dark .pill {
+  background-color: rgba(139,92,246,0.16);
+  border-color: rgba(167,139,250,0.40);
+  color: #ede9fe;
+}
+.theme-dark .cfg-input,
+.theme-dark .input {
+  background-color: rgba(15,23,42,0.65);
+  border-color: rgba(255,255,255,0.22);
+}
+.theme-dark .cfg-input:focus,
+.theme-dark .input:focus {
+  border-color: #a78bfa;
+  box-shadow: 0 0 0 3px rgba(167,139,250,0.25);
 }
