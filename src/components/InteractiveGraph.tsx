@@ -612,7 +612,7 @@ export default function InteractiveGraph({
 
               {/* Category label below the bar */}
               <div
-                className="text-center text-lg md:text-xl text-white/85 mt-2"
+                className="text-center text-xl md:text-2xl text-white/85 mt-2"
                 onMouseEnter={() => setHoveredCaption(cat)}
                 onMouseLeave={() => setHoveredCaption(null)}
               >

@@ -1496,18 +1496,18 @@ function QueryWindow({
         <div className="border-t border-white/10 p-4 overflow-x-auto">
           <table className="text-xl text-white/90">
             <thead>
-              <tr className="text-left text-white/55">
-                {result.groupLabel && <th className="pr-8 pb-1 font-semibold">{result.groupLabel}</th>}
-                <th className="pr-8 pb-1 font-semibold">{compareToTruth ? `${result.valueLabel} (noisy)` : result.valueLabel}</th>
-                {compareToTruth && <th className="pb-1 font-semibold">{`${result.valueLabel} (true)`}</th>}
+              <tr className="text-center text-white/55">
+                {result.groupLabel && <th className="px-4 pb-1 font-semibold">{result.groupLabel}</th>}
+                <th className="px-4 pb-1 font-semibold">{compareToTruth ? `${result.valueLabel} (noisy)` : result.valueLabel}</th>
+                {compareToTruth && <th className="px-4 pb-1 font-semibold">{`${result.valueLabel} (true)`}</th>}
               </tr>
             </thead>
             <tbody>
               {result.rows.map((r, i) => (
                 <tr key={i} className="border-t border-white/5">
-                  {result.groupLabel && <td className="pr-8 py-1">{r.group}</td>}
-                  <td className="pr-8 py-1 font-mono">{fmt(r.value)}</td>
-                  {compareToTruth && <td className="py-1 font-mono text-white/70">{fmt(r.trueValue)}</td>}
+                  {result.groupLabel && <td className="px-4 py-1 text-center">{r.group}</td>}
+                  <td className="px-4 py-1 font-mono text-center">{fmt(r.value)}</td>
+                  {compareToTruth && <td className="px-4 py-1 font-mono text-center text-white/70">{fmt(r.trueValue)}</td>}
                 </tr>
               ))}
               {result.rows.length === 0 && (
