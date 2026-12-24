@@ -93,6 +93,7 @@ class ProxyRepairMaxSat:
         chunk_size: int | None = 100,
         soft_clauses_percentage: float = 1.0,
         on_chunk_complete: Optional[Callable[[float], None]] = None,
+        blocks_by_index: bool = False,
     ):
         """
         Computes the proxy repair measure using a MaxSAT solver.
@@ -136,6 +137,11 @@ class ProxyRepairMaxSat:
             Receives the running total repair value as parameter
             Useful for progress tracking in UI
 
+        blocks_by_index : bool
+            If True: a row's block is its index label // chunk_size, not its position, so a
+            subset of the data keeps the blocks of the full data and adding or removing one
+            row changes one block only. Needs the integer index 0..n-1 of the full data.
+
         Returns
         -------
         float
@@ -178,9 +184,8 @@ class ProxyRepairMaxSat:
                     on_chunk_complete(total_repair)
             else:
                 # Multiple chunks
-                for start in range(0, n_rows, chunk_size):
-                    end = start + chunk_size
-                    df_chunk = df.iloc[start:end]
+                block = df.index.to_numpy() // chunk_size if blocks_by_index else np.arange(n_rows) // chunk_size
+                for _, df_chunk in df.groupby(block, sort=True):
                     if df_chunk.empty:
                         continue
                     chunk_repair = self._repair_for_df(
@@ -206,22 +211,27 @@ class ProxyRepairMaxSat:
         )
         return total_repair
 
+    @staticmethod
+    def add_noise(total: float, fairness_criteria, epsilon: float) -> float:
+        """One private release of an exact total: the Laplace noise of :meth:`calculate`."""
+        return float(total) + float(np.random.laplace(loc=0.0, scale=2 * len(fairness_criteria) / float(epsilon)))
+
     def calculate_stream(
         self,
         fairness_criteria,
-        epsilon=None,
         encode_and_clean: bool = False,
         chunk_size: int | None = 100,
         soft_clauses_percentage: float = 1.0,
         should_stop: Optional[Callable[[], bool]] = None,
     ):
-        """Yield running totals as each chunk finishes.
+        """Report progress as each chunk finishes, and the exact total once, at the end.
 
         This is a streaming-friendly variant of :meth:`calculate`.
 
-        It yields the *running total repair value* after each processed chunk.
-        Noise for differential privacy (if epsilon is provided) is applied
-        incrementally after each chunk.
+        It yields None after each processed chunk, so the caller can show how far the run is,
+        and the exact total as the last item. That total is not private: release it through
+        :meth:`add_noise`. The running totals never leave this method. With one noise draw on all
+        of them, the difference between two would be the exact repair cost of a chunk.
 
         Parameters are the same as :meth:`calculate`, with one addition:
         - should_stop: Optional callback that returns True when computation
@@ -229,21 +239,14 @@ class ProxyRepairMaxSat:
 
         Yields
         ------
-        float
-            Running total repair value after each chunk, and a final total
-            after DP noise is applied (if epsilon is not None).
+        None or float
+            None after each chunk; last, the exact total repair value.
         """
         soft_clauses_percentage = max(0.0, min(1.0, soft_clauses_percentage))
 
         start_time = time.time()
         total_repair = 0.0
         
-        # Generate total noise once upfront (for entire calculation, not per chunk)
-        total_noise = 0.0
-        if epsilon is not None:
-            sensitivity = 2 * len(fairness_criteria)
-            total_noise = np.random.laplace(loc=0.0, scale=sensitivity / float(epsilon))
-
         for criterion in fairness_criteria:
             if should_stop and should_stop():
                 return
@@ -274,7 +277,7 @@ class ProxyRepairMaxSat:
                     df, cols, admissible_col, soft_clauses_percentage
                 )
                 total_repair += float(chunk_repair)
-                yield total_repair + total_noise
+                yield None
             else:
                 for start in range(0, n_rows, chunk_size):
                     if should_stop and should_stop():
@@ -287,17 +290,13 @@ class ProxyRepairMaxSat:
                         df_chunk, cols, admissible_col, soft_clauses_percentage
                     )
                     total_repair += float(chunk_repair)
-                    yield total_repair + total_noise
+                    yield None
 
-        # Final value already yielded with noise included above
-
-        elapsed_time = time.time() - start_time
         print(
-            f"Repair MaxSAT (stream): criteria {fairness_criteria}: "
-            f"{total_repair + total_noise:.4f} with data size: {len(self.dataset)} and epsilon: "
-            f"{epsilon if epsilon is not None else 'infinity'}. "
-            f"Calculation took {elapsed_time:.3f} seconds."
+            f"Repair MaxSAT (stream): criteria {fairness_criteria} solved over {len(self.dataset)} "
+            f"rows in {time.time() - start_time:.3f} seconds."
         )
+        yield total_repair
 
     def _repair_for_df(
         self,

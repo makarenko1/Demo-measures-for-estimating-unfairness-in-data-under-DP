@@ -110,63 +110,32 @@ except ImportError:  # pragma: no cover
     from measures.tuple_contribution import TupleContribution
 
 
-# Split of the Phase-3 budget between selecting the top-k and the influence
-# intervals.  There is no third share: the rank intervals are not computed here
-# (see WHAT THE ADAPTATION DROPS in the module docstring).
+# Split of the Phase-3 budget. Only two things are released, because only two are
+# shown: WHICH groups are the most influential (One-shot Top-k) and HOW influential
+# each of them is (one Laplace release per group). The paper funds the two steps
+# equally (Section 5.1, rho_Topk = rho_Influ) and so does this; its third share,
+# the rank intervals, is not computed here (see WHAT THE ADAPTATION DROPS).
 #
-# The paper's own defaults (Section 5.1) are rho_Topk = 0.5, rho_Influ = 0.5 and
-# rho_Rank = 1.0 -- 25% / 25% / 50% of a Phase-3 budget of 2.0, with rho_q = 0.1
-# on top for the query itself.  Those are weights on *rho* and do not carry over
-# unchanged: under zCDP the k selections of One-shot Top-k compose as
-# k*(eps'^2/8), so the per-selection budget is eps' = sqrt(8*rho_topk/k) -- a
-# square root, which stays usable even when rho_topk is a small share of the
-# total.  Under pure DP the same k selections compose linearly, eps' =
-# eps_topk/k, and a small share is simply a small budget.
+# Earlier versions also released how many rows a group holds, and released the
+# influence as two parts, one per criteria set. Neither was shown. The count cost 5%
+# of the budget, and the parts made the influence noisier: each part got half of the
+# share and has half of the sensitivity, so each carried as much noise as a single
+# release of the whole influence, and their difference carried it twice.
 #
-# With the rank intervals gone, what remains are the two steps the paper funds
-# equally (rho_Topk = rho_Influ), so they split the whole of Phase 3 the same
-# way, with the freed rank share folded in.
-# Re-weighted when k dropped to 1. These shares are smaller than the 40/40 they
-# replace, and both steps still came out ahead: One-shot Top-k divides its share
-# by k, so k=1 at 0.25 gives a per-selection 0.25*eps against 0.40*eps/3 = 0.133*eps
-# before, and the influence interval's scale is sensitivity*k/eps, so 1/0.25 beats
-# 3/0.40 by the same near-2x. Naming one driver well is worth more than ranking
-# three badly -- measured, the true top driver was selected 18% of the time at k=3
-# and 62% at k=1, both at eps=10.
-#
-# Re-weighted again when the driver's own rates (driver_breakdown) were taken out
-# of the explanation. They cost 35% of every explanation's budget but were only
-# printed when a driver was named, which at demo budgets is the minority of runs;
-# that share now goes to the two steps that decide whether a driver can be named.
-# Simulated with this module's own mechanisms (4,000 clicks, Adult, TVD,
-# education-num vs sex): at eps=3 a selection-heavy split names a real driver in
-# about a third of clicks, against about a tenth for an interval-heavy one.
-#
-# W_COUNT pays for one noisy row count: how many rows the named predicate holds.
-# It is spent only for measures whose influence carries the |D_-p|/(|D|+1)
-# normaliser (see NORMALISED_MEASURES), so that the share of the gap can be
-# stated literally instead of scaled down by the rows the predicate removes.
-#
-# The influence of the selected predicate is released in two parts instead of
-# one: A, what its rows add to the HIGHER set's score, and B, what they add to
-# the LOWER set's (influence = A - B). Delta_Inf is the sum of the two parts'
-# sensitivities, so at the same total budget the influence derived as A - B is
-# no noisier than a single release of it -- slightly less, in fact -- and the
-# two parts come with it: the explanation can then say HOW the rows carry the
-# gap (adding disparity to one set, or masking it in the other), which neither
-# score shows. Simulated with this module's mechanisms, this beat releasing the
-# influence plus one part (Healthcare Repair eps=10: 49% vs 32% of clicks name
-# a real driver; Adult TVD eps=3: 19% vs 15%).
+# Both steps divide their share by k, so every extra group shown makes all of them
+# noisier: k = 3 has three times the noise of k = 1.
 #
 # Every share is spent on every click (no skipping), so the cost of an
 # explanation is always exactly the configured epsilon.
-W_TOPK = 0.45
-W_PART_HI = 0.25
-W_PART_LO = 0.25
-W_COUNT = 0.05
-W_INFLU_CI = W_PART_HI + W_PART_LO   # the influence interval is derived from the two parts
-W_DRIVER = 0.0   # driver_breakdown is no longer released; kept at 0 for the budget record
-W_TOTAL = W_TOPK + W_PART_HI + W_PART_LO + W_COUNT
+W_TOPK = 0.5
+W_INFLU_CI = 0.5
+W_TOTAL = W_TOPK + W_INFLU_CI
+
+# Where the candidate groups come from. True: the attributes named by the criteria
+# sets, e.g. race = African-American, as the demo paper describes. False: every
+# other attribute, as in Definition 3.3 of DPXPlain, which leaves the attributes of
+# the question out.
+GROUPS_FROM_CRITERIA = True
 
 # Measures whose sensitivity is a function of the row count (TVD: 16/n, MI:
 # ~(2/n) log n, Contribution: ~k/n). For them the influence MUST keep the
@@ -271,6 +240,11 @@ def measure_value(
         total = algo.calculate(
             criteria, k=int(tuple_k or 200), epsilon=None, encode_and_clean=False
         )
+    elif measure_key == "repair_maxsat":
+        # The blocks are those of the full data, also after a group's rows are taken
+        # out. Cutting the remaining rows into new blocks would let one row shift every
+        # block after it, and the score would move by far more than its sensitivity.
+        total = algo.calculate(criteria, epsilon=None, encode_and_clean=False, blocks_by_index=True)
     else:
         total = algo.calculate(criteria, epsilon=None, encode_and_clean=False)
     return float(total) / float(max(1, len(criteria)))
@@ -291,7 +265,9 @@ def measure_sensitivity(
     """
     if not criteria or df is None or len(df) == 0:
         return 0.0
-    algo = _build_measure(measure_key, df)
+    # Repair's sensitivity does not depend on the data, so it is read off two rows
+    # instead of solving the whole dataset again.
+    algo = _build_measure(measure_key, df.head(2) if measure_key == "repair_maxsat" else df)
     if measure_key == "tuple_contribution":
         algo.calculate(criteria, k=int(tuple_k or 200), epsilon=1.0, encode_and_clean=False)
     else:
@@ -406,11 +382,12 @@ def build_predicate_space(
     max_domain: int = MAX_DOMAIN_SIZE,
     dedupe: bool = True,
 ) -> list:
-    """Every singleton predicate A = a over the attributes not named by the criteria.
+    """Every singleton predicate A = a over the candidate attributes.
 
-    Attributes appearing in either criteria set are excluded, mirroring
-    Definition 3.3's exclusion of A_gb and A_agg: they define the question, so
-    they cannot also explain it.
+    With GROUPS_FROM_CRITERIA those are the attributes named by the criteria sets.
+    Without it they are all the others, mirroring Definition 3.3's exclusion of A_gb
+    and A_agg. Few candidates also make the private selection more accurate: on
+    COMPAS there are 22 groups over the criteria's attributes and 112 over the rest.
 
     DEDUPLICATION.  Real tables carry the same variable twice.  In adult.csv
     `education = 9` and `education-num = 13` are the same 8,025 rows, so they
@@ -442,11 +419,12 @@ def build_predicate_space(
     excluded = set(cb.get("explain_exclude", [])) if cb else set()
     # Two encodings of one variable: if the question names one, the other cannot
     # explain it ("education = Bachelors" explaining a gap across education-num).
-    for group in (cb.get("same_variable", []) if cb else []):
-        if set(group) & set(criteria_attrs):
-            excluded |= set(group)
+    if not GROUPS_FROM_CRITERIA:
+        for group in (cb.get("same_variable", []) if cb else []):
+            if set(group) & set(criteria_attrs):
+                excluded |= set(group)
     for col in df.columns:
-        if col in criteria_attrs or col in excluded:
+        if (col in criteria_attrs) != GROUPS_FROM_CRITERIA or col in excluded:
             continue
         # Identifier columns (names, ids, ssn) describe no group anyone can act on.
         if _IDENTIFIER_COL.search(str(col)):
@@ -620,7 +598,8 @@ def driver_breakdown(
     the rows that carry the gap are relationship = 0 -- so the group-by over the
     compared attributes cannot show it, and nothing else in the app can.
 
-    PRIVACY STATUS. A new release, paid for out of W_DRIVER. Which predicate to
+    Not called at the moment. PRIVACY STATUS. A new release, which needs a budget
+    share of its own if it is brought back. Which predicate to
     ask about came from the DP top-k, so conditioning on it is post-processing;
     the two cells here are a fresh query over the data and are not. Count and sum
     go out at epsilon/2 each and the two cells partition the rows, so the whole
@@ -746,14 +725,14 @@ def explain(
     closed form.  Phase 2 reuses them for free.
 
     Phase 3 always runs and always spends `epsilon` (the budget set in the
-    configuration), split W_TOPK / W_PART_HI / W_PART_LO / W_COUNT: the selected
-    predicate, what its rows add to each set's score (whose difference is its
-    influence), and how many rows it holds.
+    configuration), split W_TOPK / W_INFLU_CI: the k most influential groups, and an
+    interval for the influence of each.
     It ends in status "driver" or "no_driver".
 
     The larger of the two released scores is taken as group a_i, so the question
     always reads "why is this set's score higher?" the way the user sees it.
     """
+    df = df.reset_index(drop=True)  # Repair's blocks are positions in the full data
     flipped = float(value2) > float(value1)
     hi_label, lo_label = ("Criteria set 1", "Criteria set 2") if not flipped else ("Criteria set 2", "Criteria set 1")
     hi_crit, lo_crit = (crit1, crit2) if not flipped else (crit2, crit1)
@@ -793,9 +772,7 @@ def explain(
         "normalised": normalised,
         "budgetSplit": {
             "topk": float(epsilon) * W_TOPK / w_total,
-            "partHigher": float(epsilon) * W_PART_HI / w_total,
-            "partLower": float(epsilon) * W_PART_LO / w_total,
-            "rowCount": float(epsilon) * W_COUNT / w_total,
+            "influenceCI": float(epsilon) * W_INFLU_CI / w_total,
         },
         "epsSpent": 0.0,
         "status": None,
@@ -819,7 +796,6 @@ def explain(
     def finish(status: str) -> dict:
         out["status"] = status
         out["driverReading"] = _driver_reading(out)
-        out["mechanismReading"] = _mechanism_reading(out)
         out["summary"] = summary_paragraph(out)
         out["costLine"] = _cost_line(out)
         return out
@@ -831,8 +807,8 @@ def explain(
     out["duplicatesMerged"] = sum(len(p.aliases) for p in predicates)
     if not predicates:
         out["note"] = (
-            "Every attribute in the dataset is named by one of the criteria sets, so there is "
-            "no attribute left to build explanation predicates from."
+            f"No candidate attribute has between 2 and {MAX_DOMAIN_SIZE} values, so there are no "
+            "groups to choose from."
         )
         return finish("no_predicates")
 
@@ -845,18 +821,12 @@ def explain(
     # (Delta_Inf depends on the row count and the criteria sizes, both public).
     k_eff = max(1, min(int(k), len(predicates)))
     eps_topk = out["budgetSplit"]["topk"]
-    log_g = math.log(1.0 / (1.0 - float(gamma)))
-    b_hi_part = influence_sensitivity(delta_hi, 0.0, normalised) * k_eff / out["budgetSplit"]["partHigher"]
-    b_lo_part = influence_sensitivity(delta_lo, 0.0, normalised) * k_eff / out["budgetSplit"]["partLower"]
-    # The influence is A_hat - B_hat: its margin is the gamma-quantile of the
-    # difference of two independent Laplace draws (exact, via _laplace_diff_tail).
-    margin = gap_confidence_interval(0.0, 0.0, b_hi_part, b_lo_part, gamma)[1]
+    b_influ = sensitivity * k_eff / out["budgetSplit"]["influenceCI"]
     out["noiseScales"] = {
         "topkGumbel": (2.0 * sensitivity * k_eff / eps_topk) if eps_topk > 0 else None,
-        "partLaplace": [b_hi_part, b_lo_part],
-        "influenceMargin": margin,
+        "influenceLaplace": b_influ,
+        "influenceMargin": b_influ * math.log(1.0 / (1.0 - float(gamma))),
     }
-
 
     if progress is not None and not progress(0, len(predicates)):
         out["aborted"] = True
@@ -874,30 +844,17 @@ def explain(
 
     chosen = one_shot_topk(influences, k, eps_topk, sensitivity)
     out["epsSpent"] = float(epsilon)
-    m_hi_full = measure_value(measure_key, df, hi_crit, tuple_k)
-    m_lo_full = measure_value(measure_key, df, lo_crit, tuple_k)
-
-    # The two parts of each selected predicate's influence, released.
-    parts = []
-    for idx in chosen:
-        p = predicates[idx]
-        keep = df[df[p.attr] != p.value]
-        norm = (float(len(keep)) / float(len(df) + 1)) if normalised else 1.0
-        a_true = (m_hi_full - measure_value(measure_key, keep, hi_crit, tuple_k)) * norm
-        b_true = (m_lo_full - measure_value(measure_key, keep, lo_crit, tuple_k)) * norm
-        a_hat = a_true + float(np.random.laplace(0.0, b_hi_part))
-        b_hat = b_true + float(np.random.laplace(0.0, b_lo_part))
-        parts.append((a_true, b_true, a_hat, b_hat))
-    inf_cis = [((a_hat - b_hat) - margin, (a_hat - b_hat) + margin) for (_, _, a_hat, b_hat) in parts]
+    inf_cis = influence_intervals(
+        influences, chosen, out["budgetSplit"]["influenceCI"], sensitivity, gamma
+    )
 
     # Relative influence, for display only (Section 4.4): divided by the *noisy*
     # gap, so post-processing and free.
     denom = abs(gap_obs)
     scale = (1.0 / denom) if denom > 1e-12 else None
-    n = len(df)
 
     rows = []
-    for (idx, (ci_lo, ci_hi), (a_true, b_true, a_hat, b_hat)) in zip(chosen, inf_cis, parts):
+    for idx, (ci_lo, ci_hi) in zip(chosen, inf_cis):
         p = predicates[idx]
         row = {
             "predicate": p.label,
@@ -909,36 +866,10 @@ def explain(
             "relInfluenceCI": [ci_lo * scale, ci_hi * scale] if scale else None,
             "trueRelInfluence": (influences[idx] * scale) if (compare_to_truth and scale) else None,
         }
-        # How many rows the predicate holds: one noisy count (sensitivity 1, paid
-        # from W_COUNT). It says how concentrated the gap is ("about 5% of the
-        # rows carry half of it"), and for a normalised measure it also undoes
-        # the |D_-p|/(|D|+1) scaling so the share of the gap is stated literally.
-        eps_cnt = out["budgetSplit"]["rowCount"] / max(1, len(chosen))
-        n_p = int((df[p.attr] == p.value).sum())
-        n_p_hat = n_p + (float(np.random.laplace(0.0, 1.0 / eps_cnt)) if eps_cnt > 0 else 0.0)
-        n_p_hat = min(float(n), max(0.0, n_p_hat))
-        row["rowCountReleased"] = n_p_hat
-        row["rowShare"] = n_p_hat / float(n) if n else None
-        share = row["relInfluenceCI"]
-        if share and normalised:
-            keep_hat = min(float(n), max(1.0, float(n) - n_p_hat))
-            factor = float(n + 1) / keep_hat
-            share = [share[0] * factor, share[1] * factor]
-            if compare_to_truth and row["trueRelInfluence"] is not None:
-                row["trueShare"] = row["trueRelInfluence"] * float(n + 1) / max(1.0, float(n - n_p))
-        elif share and compare_to_truth:
-            row["trueShare"] = row["trueRelInfluence"]
-        row["shareCI"] = share
-
-        # HOW the rows carry the gap: the two released parts, each with its own
-        # Laplace margin.
-        m_a, m_b = b_hi_part * log_g, b_lo_part * log_g
-        row["splitCI"] = {
-            "higherSet": [a_hat - m_a, a_hat + m_a],
-            "lowerSet": [b_hat - m_b, b_hat + m_b],
-        }
-        if compare_to_truth:
-            row["trueSplit"] = {"higherSet": a_true, "lowerSet": b_true}
+        # What the window shows: the influence as a share of the gap. For a normalised
+        # measure it keeps DPXPlain's |D_-p|/(|D|+1) weight, as in Definition 4.3.
+        row["shareCI"] = row["relInfluenceCI"]
+        row["trueShare"] = row["trueRelInfluence"]
         rows.append(row)
 
     rows.sort(key=lambda r: (-(r["influenceCI"][1]), -(r["influenceCI"][0]), r["predicate"]))
@@ -1273,20 +1204,13 @@ def _share_span(lo: float, hi: float) -> str:
     if lo >= 0.95:
         return "all"
     if hi >= 1.0:
-        return f"at least {a}%"
+        return f"at least {a}%" if a else "part"
     b = min(100, int(math.ceil(hi * 20)) * 5)
     return f"about {a}%" if a == b else f"{a}{_RANGE_DASH}{b}%"
 
 
-def _data_pct(frac: Optional[float]) -> str:
-    if frac is None:
-        return "part"
-    pct = 100.0 * frac
-    return "under 1%" if pct < 1 else f"{pct:.0f}%"
-
-
 def _driver_reading(res: dict) -> str:
-    """WHERE the difference comes from: the selected group, its size and its share.
+    """WHERE the difference comes from: the selected group and its share.
 
     Composed here rather than left to a language model: the branch conditions
     are statistical, and a model asked to pick between them picks wrong often
@@ -1303,12 +1227,11 @@ def _driver_reading(res: dict) -> str:
         # which does not depend on the gap being real.
         top = (est or rows)[0]
         sh = top.get("shareCI") or [0, 0]
-        size = f"{_data_pct(top.get('rowShare'))} of the data"
         if est:
-            return (f"The rows with {_nb(top['label'])} ({size}) increase the difference, "
+            return (f"The rows with {_nb(top['label'])} increase the difference, "
                     f"and removing them would reduce it.")
         if sh[1] < 0:
-            return (f"The rows with {_nb(top['label'])} ({size}) reduce the difference, "
+            return (f"The rows with {_nb(top['label'])} reduce the difference, "
                     f"and removing them would increase it.")
         return "No group of rows explains a significant share of the difference."
     if not est:
@@ -1317,8 +1240,8 @@ def _driver_reading(res: dict) -> str:
         if sh[1] < 0:
             # Entirely below zero: those rows demonstrably narrow the gap.
             return (
-                f"Removing the rows with {_nb(top['label'])} ({_data_pct(top.get('rowShare'))} of "
-                f"the data) would widen the gap by {_share_span(-sh[1], -sh[0])}."
+                f"Removing the rows with {_nb(top['label'])} would widen the gap by "
+                f"{_share_span(-sh[1], 1.0 if res.get('normalised') else -sh[0])}."
             )
         # Straddles zero: name no group the release does not support (a name is
         # what the reader would remember).
@@ -1326,41 +1249,11 @@ def _driver_reading(res: dict) -> str:
 
     top = est[0]
     lo, hi = top["shareCI"]
-    frac = top.get("rowShare")
+    # The weight of a normalised influence is at most 1, so it bounds the share from below.
     return (
-        f"Removing the rows with {_nb(top['label'])} ({_data_pct(frac)} of the data) would "
-        f"close {_share_span(lo, hi)} of the gap."
+        f"Removing the rows with {_nb(top['label'])} would close "
+        f"{_share_span(lo, 1.0 if res.get('normalised') else hi)} of the gap."
     )
-
-
-def _mechanism_reading(res: dict) -> str:
-    """HOW the named rows carry the difference: which set's disparity they move.
-
-    Only said when the released split is clear of zero; otherwise nothing.
-    """
-    rows = res.get("rows") or []
-    est = [r for r in rows if (r.get("shareCI") or [0, 0])[0] > 0]
-    if not est or not est[0].get("splitCI"):
-        return ""
-    hi_p, lo_p = _first_pair(res.get("higherCriteria")), _first_pair(res.get("lowerCriteria"))
-    if not hi_p or not lo_p or hi_p[0] == lo_p[0]:
-        return ""
-    hi_attr, lo_attr = hi_p[0], lo_p[0]
-    a, b = est[0]["splitCI"]["higherSet"], est[0]["splitCI"]["lowerSet"]
-    a_up, a_down = a[0] > 0, a[1] < 0
-    b_up, b_down = b[0] > 0, b[1] < 0
-    if a_up and b_down:
-        return (f"These rows increase the disparity across {hi_attr} and reduce it across "
-                f"{lo_attr}.")
-    if b_down:
-        return f"These rows reduce the disparity across {lo_attr}."
-    if a_up and b_up:
-        return f"These rows increase the disparity across both, more across {hi_attr}."
-    if a_up:
-        return f"These rows increase the disparity across {hi_attr}."
-    if a_down:
-        return f"These rows reduce the disparity across {hi_attr}, and more across {lo_attr}."
-    return ""
 
 
 def _band_word(x: float) -> str:
@@ -1416,7 +1309,6 @@ def summary_paragraph(res: dict) -> str:
        whether the two ranges overlap;
     3. where it comes from: the share of the gap the group's rows would close, or
        that no group explains a significant share (Phase 3);
-    4. how those rows carry it (Phase 3), when that is clear;
     then, in Admin mode, the top driver as it stands with no noise added.
     """
     parts = [_conclusion(res)]
@@ -1432,9 +1324,8 @@ def summary_paragraph(res: dict) -> str:
     if driver and res.get("questionHolds") and driver.startswith("No group of rows"):
         # The gap is real, but nothing in the data accounts for it: a contrast.
         driver = "However, n" + driver[1:]
-    for line in (driver, res.get("mechanismReading")):
-        if line:
-            parts.append(line)
+    if driver:
+        parts.append(driver)
     if res.get("note"):
         parts.append(res["note"])
     if res.get("compareToTruth") and res.get("trueDriverReading"):
@@ -1508,8 +1399,6 @@ def render_report(res: dict) -> str:
     if drv:
         # Admin brackets live only in the local summary; the labelled line stays DP-only.
         L.append("DRIVER: " + re.sub(r" \(true [^)]*\)", "", drv))
-    if res.get("mechanismReading"):
-        L.append(f"HOW: {res['mechanismReading']}")
     if res.get("scoreReading"):
         L.append(f"SCORE READING: {res['scoreReading']}")
     if res.get("trueDriverReading"):

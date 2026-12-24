@@ -463,12 +463,14 @@ def run(req: RunRequest, request: Request):
     Flow:
     1. First, calculate TVD and Tuple Contribution measures (fast)
     2. Stream those results immediately
-    3. Then calculate Repair measure chunks, streaming updates after each chunk completes
+    3. Then calculate Repair measure chunks, streaming the progress after each chunk, and the
+       noisy scores once all chunks are done
     4. Finally add model results if requested
     
     Contract: Streams newline-delimited JSON objects, each containing a partial Results object.
       First message has all measures except repair (or just the non-repair ones).
-      Subsequent messages update repair measure with new chunk data.
+      Subsequent messages update the progress of the repair measure, and then its score, which is
+      averaged over the iterations done so far. An entry holds no score until its "runs" is at least 1.
       Final message includes models if applicable.
     """
     # The whole computation is synchronous and CPU-bound (pandas, z3, torch). Run it as a plain
@@ -576,8 +578,7 @@ def run(req: RunRequest, request: Request):
 
                     # The repair measure adds a single Laplace(2*|criteria|/eps) draw to the
                     # total repair size, so the std of the reported value is known before any
-                    # work happens: set it once, and the error bar is present throughout the
-                    # chunk-by-chunk animation rather than appearing at the end of a run.
+                    # work happens.
                     # calculate_stream() does not record a sensitivity (two interleaved streams
                     # share this instance), so pass the value from its own analysis.
                     entry["main"]["stdValues"] = [
@@ -585,65 +586,34 @@ def run(req: RunRequest, request: Request):
                         _laplace_std(2 * len(crit2), m.epsilon, len(crit2)),
                     ]
 
-                    # Provisional display while a run is in progress.
-                    #
-                    # Until the first run completes there is nothing final to show, so the bar
-                    # animates from the in-progress chunk totals. Once at least one run has
-                    # finished we show the mean over *completed* runs only: folding a partial
-                    # total into the average would drag the displayed value far below the real
-                    # one for most of every subsequent iteration.
-                    # Either way the truncation happens here, on the value being displayed, not on
-                    # the per-run values folded into the accumulator.
-                    def _disp(v1_run, v2_run):
-                        if a["n"] > 0:
-                            return [_truncate_negative(a["sum"][k] / a["n"]) for k in (0, 1)]
-                        pv1 = _truncate_negative(_avg_measure_value(v1_run, len(crit1)))
-                        pv2 = _truncate_negative(_avg_measure_value(v2_run, len(crit2)))
-                        return [pv1, pv2]
+                    # The blocks are solved once: the solver is deterministic, so an iteration
+                    # differs from the others only in its noise. Nothing but progress is shown
+                    # meanwhile. A score that grew with the blocks would carry one noise draw all
+                    # along, so subtracting two of its values would give the exact, non-private
+                    # cost of the blocks between them.
+                    solve = [iter(algo.calculate_stream(c, chunk_size=100)) for c in (crit1, crit2)]
+                    exact: list = [None, None]
+                    steps = 0
+                    total = -(-len(df) // 100) * (len(crit1) + len(crit2))
+                    while None in exact:
+                        # One block of the first criteria set, then one of the second. A stream
+                        # yields None after each block, and its total as the last item.
+                        for k in (0, 1):
+                            if exact[k] is None:
+                                exact[k] = next(solve[k])
+                                steps += exact[k] is None
+                        entry["progress"] = {"done": steps, "total": total}
+                        yield
 
-                    # Running (non-private) value while the true totals stream chunk-by-chunk,
-                    # so the true bar animates alongside the noisy bar during computation.
-                    def _disp_true(t1_run, t2_run):
-                        return [
-                            _truncate_negative(_avg_measure_value(t1_run, len(crit1))),
-                            _truncate_negative(_avg_measure_value(t2_run, len(crit2))),
+                    if req.compare_to_truth:
+                        a["true"] = [
+                            _truncate_negative(_avg_measure_value(exact[k], len(c)))
+                            for k, c in enumerate((crit1, crit2))
                         ]
 
                     for it in range(m_iters[idx]):
-                        want_true = req.compare_to_truth and (a["true"] is None)
-                        gen1 = iter(algo.calculate_stream(crit1, epsilon=m.epsilon, encode_and_clean=False, chunk_size=100, should_stop=lambda: False))
-                        gen2 = iter(algo.calculate_stream(crit2, epsilon=m.epsilon, encode_and_clean=False, chunk_size=100, should_stop=lambda: False))
-                        tgen1 = tgen2 = None
-                        if want_true:
-                            tgen1 = iter(algo.calculate_stream(crit1, epsilon=None, encode_and_clean=False, chunk_size=100, should_stop=lambda: False))
-                            tgen2 = iter(algo.calculate_stream(crit2, epsilon=None, encode_and_clean=False, chunk_size=100, should_stop=lambda: False))
-                        v1_run = v2_run = 0.0
-                        t1_run = t2_run = 0.0
-                        t1_started = t2_started = False
-                        done1 = done2 = False
-                        while not (done1 and done2):
-                            if not done1:
-                                try:
-                                    v1_run = float(next(gen1))
-                                    if tgen1 is not None:
-                                        t1_run = float(next(tgen1))
-                                        t1_started = True
-                                    entry["main"]["values"] = _disp(v1_run, v2_run)
-                                    entry["main"]["trueValues"] = _disp_true(t1_run, t2_run) if want_true else a["true"]
-                                    yield  # one chunk of criteria set 1
-                                except StopIteration:
-                                    done1 = True
-                            if not done2:
-                                try:
-                                    v2_run = float(next(gen2))
-                                    if tgen2 is not None:
-                                        t2_run = float(next(tgen2))
-                                        t2_started = True
-                                    entry["main"]["values"] = _disp(v1_run, v2_run)
-                                    entry["main"]["trueValues"] = _disp_true(t1_run, t2_run) if want_true else a["true"]
-                                    yield  # one chunk of criteria set 2
-                                except StopIteration:
-                                    done2 = True
+                        v1_run = algo.add_noise(exact[0], crit1, m.epsilon)
+                        v2_run = algo.add_noise(exact[1], crit2, m.epsilon)
 
                         # Fold this iteration's finals into the running mean, untruncated -- the DP
                         # noise may have pushed them below zero, and clipping before averaging
@@ -655,11 +625,6 @@ def run(req: RunRequest, request: Request):
                         a["sumsq"][0] += fv1 ** 2
                         a["sumsq"][1] += fv2 ** 2
                         a["n"] += 1
-                        if want_true and t1_started and t2_started:
-                            a["true"] = [
-                                _truncate_negative(_avg_measure_value(t1_run, len(crit1))),
-                                _truncate_negative(_avg_measure_value(t2_run, len(crit2))),
-                            ]
                         _accumulate_error(a, [fv1, fv2])
                         n = a["n"]
                         entry["main"]["values"] = [_truncate_negative(a["sum"][k] / n) for k in (0, 1)]

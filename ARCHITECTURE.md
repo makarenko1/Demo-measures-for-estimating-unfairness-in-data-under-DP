@@ -133,7 +133,7 @@ Measure Implementations
 
 DPXPlain (backend/dpxplain.py)
 ├── gap_confidence_interval()  - Phase 2, free
-├── build_predicate_space()    - singleton predicates over non-criteria attributes
+├── build_predicate_space()    - singleton predicates over the criteria's attributes (GROUPS_FROM_CRITERIA)
 ├── compute_influences()       - Definition 4.3, adapted
 ├── one_shot_topk()            - Gumbel, pure-eps
 ├── influence_intervals()      - Laplace
@@ -272,32 +272,14 @@ near the true top-k, so the report and the dialog both say the ordering is provi
 not carry over unchanged: under zCDP the per-selection budget is a square root, `√(8ρ_topk/k)`, so
 a small share still buys a usable `ε'`; under pure DP it is linear, `ε_topk/k`, and a small share
 is simply a small budget. With the rank intervals gone, what remains are the two steps the paper
-funds equally, plus one this adaptation adds, so Phase 3 splits **40 / 40 / 20** between the top-k
-selection, the influence intervals and the per-group means below.
-
-**How big the disparity is — an added release.** The influence table says which rows carry the gap
-but never how large the disparity is, and "unfairness is higher across marital-status" means little
-until you see 44.6% against 4.5%. `group_breakdown()` releases, for each criteria set, the noisy
-mean of the outcome per group of the grouping attribute — the paper's Phase 1 in miniature, a
-group-by aggregate under DP.
-
-This is a **new release over the data, not post-processing**, so it is paid for: `W_GROUPS` = 20% of
-Phase 3. It is cheap for what it buys. Per group the count and the sum go out at `ε/2` apiece, so
-one group costs `ε`; the groups partition the rows, so by parallel composition the whole group-by
-also costs `ε`, not `ε` per group. The two criteria sets run over the same rows, so they compose
-sequentially and halve that share between them. At ε=25 on `adult.csv` that is an expected error of
-about **0.005 percentage points** on a 22k-row group — set against a 40-point spread. Small groups
-advertise their own noise: a 38-row group comes back at ±2.1 points, and the report prints each
-group's expected error next to its figure so the two can be compared.
-
-Which values an attribute takes, and the outcome's range, are read off the data and treated as
-public — the same observed-domain assumption `build_predicate_space` already makes, and the same one
-the criteria editor makes by listing the values a user can pick from.
+funds equally, so Phase 3 splits **50 / 50** between the top-k selection and the influence
+intervals. Nothing else is released: whatever the window does not show is not paid for. Both steps
+divide their share by k, so k = 3 has three times the noise of k = 1.
 
 **Admin mode in the explanation.** `/api/explain` takes `compare_to_truth`, the same flag the
-measure run and the aggregate queries use, and the UI sends the same toggle. With it on, each group
-carries its non-private `trueMean`/`trueCount` and each released predicate its `trueRelInfluence`;
-the dialog grows a **True** column beside the influence intervals, and the report gains one
+measure run and the aggregate queries use, and the UI sends the same toggle. With it on,
+each released predicate carries its `trueRelInfluence`, the dialog shows it as a yellow outline and a
+figure beside the noisy one, and the report gains one
 `Admin check:` line giving a single released figure against its true value. With it off, nothing
 non-private is computed, stored or sent — the request simply does not ask for it.
 
@@ -320,6 +302,11 @@ rows. An unfairness measure is not, so the four terms are bounded separately, gi
 `Δ_Inf = 4·(Δ₁+Δ₂)` where `Δ_t` is the measure's own per-reported-value sensitivity. That is the
 paper's bound with its additivity shortcut removed, and it costs exactly the factor of 2 that
 shortcut saved.
+
+**Repair's blocks.** Repair is solved on blocks of 100 rows, and its sensitivity of 2 per criterion
+holds because one row belongs to one block. A group's rows are therefore taken out of the blocks of
+the full data (`blocks_by_index`). Cutting the remaining rows into new blocks would let one row
+shift every block after it: on the first 3,000 COMPAS rows one changed row moved the score by 23.
 
 **Cost.** Scoring the predicate space costs two non-private measure evaluations per candidate, so
 `/api/explain` streams NDJSON progress and the UI shows a progress bar. For the TVD, MI and

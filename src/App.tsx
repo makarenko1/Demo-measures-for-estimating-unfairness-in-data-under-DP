@@ -1,477 +1,585 @@
 /**
- * App.tsx - Main Application Component
- * 
- * This is the root component that orchestrates the entire application.
- * It manages global state for:
- * - Dataset upload and configuration
- * - Fairness criteria definition (two sets for comparison)
- * - Measure configuration (TVD-based, Repair-based, Contribution-based)
- * - Model verification configuration (Random Forest, Neural Network)
- * - Admin mode toggle (show ground truth values)
- * - Calculation results and running state
- * 
- * Responsibilities:
- * 1. Manage all application state
- * 2. Validate user inputs (epsilon values, criteria, etc.)
- * 3. Orchestrate API calls to backend
- * 4. Pass state and callbacks to child components
- * 5. Handle explanation requests from histograms
+ * App.tsx - The sheet
+ *
+ * One ruled page, read top to bottom, with the five steps marked on its left edge:
+ *
+ *   1  the dataset            the title rule, and the file being measured
+ *   2  the criteria sets      the two coloured fields
+ *   3  the configuration      the budget, k and admin mode
+ *   4  the measure            the picker
+ *   5  the downstream task    the picker
+ *
+ * and under them one result row: the measure, the task, and a single scale that weighs either.
+ *
+ * This component holds every piece of state the sheet needs and does all four calls to the
+ * backend; the sections below it are drawing only. The one thing worth saying twice: a result
+ * on screen belongs to the run that produced it, never to whatever the pickers say now. Picking
+ * a different measure changes what the next run will do and leaves the result alone, and each
+ * `Weighing` carries its own key, budget and criteria -- otherwise asking for an explanation
+ * after switching the picker could start a MaxSAT solve that takes hours.
  */
 
-import { useEffect, useRef, useState } from "react";
-import LeftPanel, {
-  MeasureKey,
-  MeasureConfigState,
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import DatasetRow from './components/DatasetRow';
+import CriteriaSets from './components/CriteriaSets';
+import ConfigRow, { EPS_MAX, EPS_MIN } from './components/ConfigRow';
+import Picker from './components/Picker';
+import ErrorBudgetChart from './components/ErrorBudgetChart';
+import QueryPanels from './components/QueryPanels';
+import ResultStage, { optionOf, pairOf, type Kind } from './components/ResultStage';
+import { ModelDetail, QueryDetail, TaskRunning } from './components/TaskResult';
+import ExplanationDialog from './components/ExplanationDialog';
+import StepMarks from './components/StepMarks';
+import ErrorModal from './components/ErrorModal';
+import { apiExplainStreaming, apiQuery, apiRunStreaming } from './api';
+import { parseCsv } from './lib/csv';
+import { MEASURE_OPTIONS, TASK_OPTIONS, makeMeasureTitle, taskOption } from './lib/options';
+import { buildAggregateQuery, buildQueryDescription } from './lib/queries';
+import type {
+  AggQueryResult,
   AppConfigState,
-  UploadedDataset,
   CriteriaTriple,
-  ModelConfigState,
-} from "./components/LeftPanel";
-import { BarGraphData } from "./components/InteractiveGraph";
-import ErrorModal from "./components/ErrorModal";
-import Logo from "./components/Logo";
-import { Results } from "./types";
-import { apiRunStreaming, apiExplainStreaming } from "./api";
+  MeasureConfigState,
+  MeasureKey,
+  UploadedDataset,
+  VerifyKey,
+  Weighing,
+  WeighingKey,
+} from './lib/types';
+import type { Results } from './types';
 
-/**
- * Maps measure keys to user-friendly display titles
- * @param k - Measure key
- * @returns User-friendly title for the measure
- */
-function makeMeasureTitle(k: MeasureKey): string {
-  switch (k) {
-    case "mutual_information_baseline":
-      return "Mutual Information (baseline)";
-    case "mi_proxy_tvd":
-      return "TVD-based Unfairness";
-    case "repair_maxsat":
-      return "Repair-based Unfairness";
-    case "tuple_contribution":
-      return "Contribution-based Unfairness";
-  }
-}
-
-/**
- * Validates epsilon (privacy budget) input
- * Ensures value is a positive number required for differential privacy
- * 
- * @param label - Field label for error messages
- * @param raw - Raw string input from user
- * @returns Parsed epsilon value as number
- * @throws Error if validation fails
- */
+/** Validates the privacy budget. Positive and finite, or the run does not start. */
 function validateEpsilon(label: string, raw: string): number {
-  if (raw.trim().length === 0) {
-    throw new Error(`${label}: ε is required (must be a positive number).`);
-  }
+  if (raw.trim().length === 0) throw new Error(`${label}: ε is required (must be a positive number).`);
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) {
-    throw new Error(`${label}: ε must be a positive number.`);
-  }
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${label}: ε must be a positive number.`);
   return n;
 }
 
-/**
- * Main application component
- * 
- * State managed:
- * - dataset: Uploaded CSV file and its metadata
- * - criteria1, criteria2: Two sets of fairness criteria for comparison
- * - compareToTruth: Admin mode toggle (show ground truth values)
- * - measures: Configuration for unfairness measures
- * - models: Configuration for model verification
- * - results: Calculation results from backend
- * - isRunning: Current running operation ("measures", "models", or false)
- */
+const EMPTY_DRAFT: CriteriaTriple = { a: '', b: '', c: '' };
+
 export default function App() {
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const sheetRef = useRef<HTMLElement | null>(null);
 
-  // Ensure portals (e.g., hint + explanation popovers rendered into document.body)
-  // inherit the correct theme styling.
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    document.body.classList.remove('theme-dark', 'theme-light');
-    document.body.classList.add(theme === 'dark' ? 'theme-dark' : 'theme-light');
-  }, [theme]);
-
-  // Dataset state
+  // ---- dataset ----
   const [dataset, setDataset] = useState<UploadedDataset | null>(null);
-  
-  // Fairness criteria (two sets for comparison)
+  const [parseError, setParseError] = useState<string | null>(null);
+
+  // ---- the two fairness criteria sets ----
   const [criteria1, setCriteria1] = useState<CriteriaTriple[]>([]);
   const [criteria2, setCriteria2] = useState<CriteriaTriple[]>([]);
+  const [editing, setEditing] = useState<[boolean, boolean]>([false, false]);
+  const [drafts, setDrafts] = useState<[CriteriaTriple, CriteriaTriple]>([EMPTY_DRAFT, EMPTY_DRAFT]);
 
-  // Admin mode: when enabled, shows both noisy (with DP) and true (without DP) values
-  const [compareToTruth, setCompareToTruth] = useState(true);
+  // ---- configuration ----
+  // Admin mode shows the true, noise-free value beside each released one.
+  const [admin, setAdmin] = useState(true);
+  const [config, setConfig] = useState<AppConfigState>({ epsilon: '1', iterations: '5' });
+  const [measures, setMeasures] = useState<MeasureConfigState>({ selected: 'mi_proxy_tvd', tupleK: 200 });
+  const [task, setTask] = useState<VerifyKey>('random_forest');
 
-  // The one privacy budget and repetition count. Every private step draws on
-  // these: the selected measure, the selected model, the aggregate queries, and
-  // the DPXPlain explanations.
-  const [config, setConfig] = useState<AppConfigState>({
-    epsilon: "1",
-    iterations: "5",
-  });
-
-  // Exactly one model is verified at a time.
-  const [models, setModels] = useState<ModelConfigState>({
-    selected: "random_forest",
-  });
-
-  // Exactly one measure is estimated at a time.
-  const [measures, setMeasures] = useState<MeasureConfigState>({
-    selected: "mi_proxy_tvd",
-    tupleK: 200, // Number of top tuples for the contribution measure
-  });
-
-  // Results from backend calculations
-  const [results, setResults] = useState<Results | null>(null);
-  
-  // Track which operations are currently running (measures and models can run concurrently)
-  const [isRunning, setIsRunning] = useState<{ measures: boolean; models: boolean }>({
-    measures: false,
-    models: false,
-  });
-
-  // Error modal state
+  // ---- results ----
+  // One measure and one task at most, and which of the two is on the scale.
+  const [results, setResults] = useState<Record<Kind, Weighing | null>>({ measure: null, task: null });
+  const [picked, setPicked] = useState<Kind>('measure');
+  const [queryResults, setQueryResults] = useState<{ q1: AggQueryResult | null; q2: AggQueryResult | null } | null>(null);
+  /** What is running now, and what of that has not returned anything yet. */
+  const [running, setRunning] = useState<{ measure: MeasureKey | null; task: VerifyKey | null }>({ measure: null, task: null });
+  const [waiting, setWaiting] = useState<Record<Kind, WeighingKey | null>>({ measure: null, task: null });
+  // How far a running measure is, 0 to 1; null where the measure does not say.
+  const [done, setDone] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [needMeasure, setNeedMeasure] = useState('');
+  const [needTask, setNeedTask] = useState('');
+  const [explainOpen, setExplainOpen] = useState(false);
 
-  // Abort controllers for cancelling runs (separate so measures and models can run concurrently)
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const modelsAbortRef = useRef<AbortController | null>(null);
+  const measureAbort = useRef<AbortController | null>(null);
+  const taskAbort = useRef<AbortController | null>(null);
 
-  // Check if we can run the measure calculation
-  const canRunMeasures = !!dataset && criteria1.length > 0 && criteria2.length > 0;
+  // ---- aggregate queries ----
+  const [aggFn1, setAggFn1] = useState<'average' | 'median'>('average');
+  const [aggFn2, setAggFn2] = useState<'average' | 'median'>('average');
 
-  // Check if we can run model verification
-  const canRunModels = !!dataset && criteria1.length > 0 && criteria2.length > 0;
+  const columns = dataset?.columns ?? [];
 
-  /**
-   * Handles "Run Measures" button click
-   * - Validates all inputs
-   * - Calls /api/run endpoint with measure configuration (streaming)
-   * - Updates results on success as they arrive
-   */
-  const handleRunMeasures = async () => {
-    if (isRunning.measures) return;
+  const tableName = useMemo(() => {
+    const base = (dataset?.file.name ?? '').replace(/\.[^./\\]+$/, '').trim();
+    return base || 'dataset';
+  }, [dataset]);
 
-    if (!dataset) throw new Error("Please upload a CSV dataset first.");
-    if (criteria1.length === 0 || criteria2.length === 0)
-      throw new Error("Please add at least one criterion to each set.");
+  // Only the first criterion of each set is used, per the paper's setup.
+  const sql1 = useMemo(() => buildAggregateQuery(criteria1[0], aggFn1, tableName), [criteria1, aggFn1, tableName]);
+  const sql2 = useMemo(() => buildAggregateQuery(criteria2[0], aggFn2, tableName), [criteria2, aggFn2, tableName]);
+  const attrs1 = useMemo(() => [criteria1[0]?.a, criteria1[0]?.b, criteria1[0]?.c].filter(Boolean) as string[], [criteria1]);
+  const attrs2 = useMemo(() => [criteria2[0]?.a, criteria2[0]?.b, criteria2[0]?.c].filter(Boolean) as string[], [criteria2]);
+  const desc1 = useMemo(() => buildQueryDescription(criteria1[0], aggFn1), [criteria1, aggFn1]);
+  const desc2 = useMemo(() => buildQueryDescription(criteria2[0], aggFn2), [criteria2, aggFn2]);
+
+  // Clear stale query results, so the bars shown always match the query shown.
+  useEffect(() => {
+    setQueryResults(null);
+    setResults((p) => (p.task?.key === 'queries' ? { ...p, task: null } : p));
+  }, [aggFn1, aggFn2, criteria1, criteria2, dataset]);
+
+  // ---- the two results ----
+  const sig = useMemo(
+    () => JSON.stringify([dataset?.file.name, dataset?.file.size, dataset?.file.lastModified, criteria1, criteria2]),
+    [dataset, criteria1, criteria2]
+  );
+
+  /** A result takes its row and goes on the scale. A row that measured something else leaves. */
+  const record = useCallback((w: Weighing) => {
+    setResults((p) => {
+      const o: Kind = w.kind === 'measure' ? 'task' : 'measure';
+      return { [w.kind]: w, [o]: p[o]?.sig === w.sig ? p[o] : null } as Record<Kind, Weighing | null>;
+    });
+    setWaiting((p) => ({ ...p, [w.kind]: null }));
+  }, []);
+
+  /** The row of the run that just started reads Running, and the result row comes into view. */
+  const announce = useCallback((kind: Kind, key: WeighingKey) => {
+    setWaiting((p) => ({ ...p, [kind]: key }));
+    // The measure keeps the scale: a task is compared to it, as the dashed outline, until its row
+    // is chosen. With no measure to compare to, the task goes on the scale itself.
+    setPicked('measure');
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    requestAnimationFrame(() =>
+      document.getElementById('stage')?.scrollIntoView({ block: 'nearest', behavior: still ? 'auto' : 'smooth' })
+    );
+  }, []);
+
+  // ---- what is on screen ----
+  // While a run has returned nothing, its row is empty: the old result is not the new one's.
+  const seen: Record<Kind, Weighing | null> = {
+    measure: waiting.measure ? null : results.measure,
+    task: waiting.task ? null : results.task,
+  };
+  const other: Kind = picked === 'measure' ? 'task' : 'measure';
+  const on: Kind | null = seen[picked] ? picked : seen[other] ? other : null;
+  const measured = seen.measure;
+  const tested = seen.task;
+
+  // ---- what is missing before a run, in words ----
+  const missing = useCallback(() => {
+    if (!dataset) return 'Upload a CSV dataset first.';
+    const empty = [criteria1, criteria2].map((c, i) => (c.length ? 0 : i + 1)).filter(Boolean);
+    if (!empty.length) return '';
+    return empty.length === 2
+      ? 'Add a criterion to each fairness criteria set first.'
+      : `Add a criterion to fairness criteria set ${empty[0]} first.`;
+  }, [dataset, criteria1, criteria2]);
+
+  useEffect(() => {
+    if (!missing()) {
+      setNeedMeasure('');
+      setNeedTask('');
+    }
+  }, [missing]);
+
+  // ---- dataset upload ----
+  const onPickFile = async (file: File) => {
+    setParseError(null);
+    try {
+      const parsed = await parseCsv(file);
+      setDataset(parsed);
+      // Results belong to the dataset they were computed on. Keeping them would leave the
+      // previous file's balance and curve on screen under the new file's name.
+      setResults({ measure: null, task: null });
+      setQueryResults(null);
+      setCriteria1([]);
+      setCriteria2([]);
+      setEditing([false, false]);
+      setDrafts([EMPTY_DRAFT, EMPTY_DRAFT]);
+    } catch (e: unknown) {
+      setParseError((e as Error)?.message ?? 'Failed to parse CSV');
+    }
+  };
+
+  // ---- step 4: run the measure ----
+  const runMeasure = async () => {
+    const why = missing();
+    setNeedMeasure(why);
+    if (why || !dataset) return;
 
     const key = measures.selected;
-    const eps = validateEpsilon(makeMeasureTitle(key), config.epsilon);
+    let eps: number;
+    try {
+      eps = validateEpsilon(makeMeasureTitle(key), config.epsilon);
+    } catch (e: unknown) {
+      setError((e as Error).message);
+      return;
+    }
+    if (key === 'tuple_contribution' && (!Number.isFinite(measures.tupleK) || measures.tupleK < 1)) {
+      setError('k value must be at least 1.');
+      return;
+    }
+
     const iters = Math.floor(Number(config.iterations));
     const iterations = Number.isFinite(iters) && iters >= 1 ? iters : 5;
 
-    if (key === "tuple_contribution" && (!Number.isFinite(measures.tupleK) || measures.tupleK < 1)) {
-      throw new Error("k value must be at least 1.");
-    }
-
-    setIsRunning((prev) => ({ ...prev, measures: true }));
-
-    // Create abort controller for this run
-    abortControllerRef.current = new AbortController();
-
+    setRunning((p) => ({ ...p, measure: key }));
+    setDone(null);
+    announce('measure', key);
+    const controller = new AbortController();
+    measureAbort.current = controller;
     try {
       const csv_text = await dataset.file.text();
-
-      const payload = {
-        csv_text,
-        criteria1,
-        criteria2,
-        compare_to_truth: compareToTruth,
-        models: [], // no models for measures-only run
-        measures: [
-          {
-            key,
-            epsilon: eps,
-            tuple_k: key === "tuple_contribution" ? measures.tupleK : undefined,
-            iterations,
-          },
-        ],
-        dataset_filename: dataset.file.name,
-      };
-
-      // Use streaming API to get updates as the measure progresses
       await apiRunStreaming(
-        payload,
-        (partialResults: any) => {
-          if (!partialResults.error) {
-            // Preserve existing model results when running measures-only.
-            setResults((prev) => {
-              const next = partialResults as Results;
-              return {
-                measures: next.measures ?? prev?.measures ?? [],
-                models: prev?.models ?? next.models ?? [],
-                notes: next.notes ?? prev?.notes ?? [],
-              } as Results;
-            });
-          }
+        {
+          csv_text,
+          criteria1,
+          criteria2,
+          compare_to_truth: admin,
+          models: [],
+          measures: [{ key, epsilon: eps, tuple_k: key === 'tuple_contribution' ? measures.tupleK : undefined, iterations }],
+          dataset_filename: dataset.file.name,
         },
-        abortControllerRef.current.signal
-      );
-    } finally {
-      setIsRunning((prev) => ({ ...prev, measures: false }));
-      abortControllerRef.current = null;
-    }
-  };
-
-  /**
-   * Handles stopping a running computation
-   * Aborts the fetch and freezes current results
-   */
-  const handleStopMeasures = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      setIsRunning((prev) => ({ ...prev, measures: false }));
-      abortControllerRef.current = null;
-    }
-  };
-
-  const handleRunModels = async () => {
-    // Allow running models while measures are running; only block if models are already running.
-    if (isRunning.models) return;
-
-    if (!dataset) throw new Error("Please upload a CSV dataset first.");
-    if (criteria1.length === 0 || criteria2.length === 0)
-      throw new Error("Please add at least one criterion to each set.");
-
-    const modelKey = models.selected;
-    const label = modelKey === "random_forest" ? "Random Forest" : "Neural Network";
-    const eps = validateEpsilon(label, config.epsilon);
-    const iters = Math.floor(Number(config.iterations));
-    const iterations = Number.isFinite(iters) && iters >= 1 ? iters : 5;
-
-    setIsRunning((prev) => ({ ...prev, models: true }));
-
-    // Create abort controller for this run (independent of the measures run).
-    modelsAbortRef.current = new AbortController();
-
-    try {
-      const csv_text = await dataset.file.text();
-
-      const payload = {
-        csv_text,
-        criteria1,
-        criteria2,
-        compare_to_truth: compareToTruth,
-        models: [modelKey],
-        model_eps: { [modelKey]: eps },
-        model_iterations: { [modelKey]: iterations },
-        measures: [], // no measures for models-only run
-        dataset_filename: dataset.file.name,
-      };
-
-      // Stream intermediate averages (like repair); preserve existing measure results.
-      await apiRunStreaming(
-        payload,
-        (partial: any) => {
+        (raw: unknown) => {
+          const partial = raw as Results & { error?: string };
           if (partial?.error) return;
-          const next = partial as Results;
-          setResults((prev) => ({
-            measures: prev?.measures ?? next.measures ?? [],
-            models: next.models ?? prev?.models ?? [],
-            notes: next.notes ?? prev?.notes ?? [],
-          } as Results));
+          const m = partial.measures?.[0];
+          if (!m?.main) return;
+          // No score until the first noisy one is released; until then there is only progress.
+          if (!Number(m.main.runs)) {
+            setDone(m.progress?.total ? m.progress.done / m.progress.total : null);
+            return;
+          }
+          record({
+            key,
+            kind: 'measure',
+            data: m.main,
+            eps: Number(m.epsilon) > 0 ? Number(m.epsilon) : eps,
+            runs: Math.max(1, Number(m.main.runs ?? m.runs ?? 1) || 1),
+            criteria: [criteria1, criteria2],
+            sig,
+          });
         },
-        modelsAbortRef.current.signal
+        controller.signal
       );
+    } catch (e: unknown) {
+      const err = e as { name?: string; message?: string };
+      if (!controller.signal.aborted && err?.name !== 'AbortError') setError(err?.message ?? 'Run failed');
     } finally {
-      setIsRunning((prev) => ({ ...prev, models: false }));
-      modelsAbortRef.current = null;
+      setRunning((p) => ({ ...p, measure: null }));
+      setWaiting((p) => ({ ...p, measure: null }));
+      measureAbort.current = null;
     }
+  };
+
+  const stopMeasure = () => {
+    measureAbort.current?.abort();
+    measureAbort.current = null;
+    setRunning((p) => ({ ...p, measure: null }));
+    setWaiting((p) => ({ ...p, measure: null }));
+  };
+
+  // ---- step 5: run the downstream task ----
+  const runTask = async () => {
+    const why = missing();
+    setNeedTask(why);
+    if (why || !dataset) return;
+
+    let eps: number;
+    try {
+      eps = validateEpsilon(taskOption(task).label, config.epsilon);
+    } catch (e: unknown) {
+      setError((e as Error).message);
+      return;
+    }
+
+    setRunning((p) => ({ ...p, task }));
+    announce('task', task);
+    const controller = new AbortController();
+    taskAbort.current = controller;
+    try {
+      const csv_text = await dataset.file.text();
+      if (task === 'queries') {
+        if (!criteria1[0]?.a || !criteria1[0]?.b || !criteria2[0]?.a || !criteria2[0]?.b) {
+          throw new Error('Each set needs a complete first criterion to build its query.');
+        }
+        const res = (await apiQuery(
+          {
+            csv_text,
+            dataset_filename: dataset.file.name,
+            compare_to_truth: admin,
+            queries: [
+              { criterion: criteria1[0], agg: aggFn1, epsilon: eps },
+              { criterion: criteria2[0], agg: aggFn2, epsilon: eps },
+            ],
+          },
+          controller.signal
+        )) as { results?: AggQueryResult[] };
+        const [q1 = null, q2 = null] = res.results ?? [];
+        setQueryResults({ q1, q2 });
+        // What the scale weighs is each query's gap: the largest group minus the smallest.
+        const gap = (q: AggQueryResult | null, of: 'value' | 'trueValue') => {
+          const xs = (q?.rows ?? []).map((r) => r[of]).filter((x): x is number => typeof x === 'number');
+          return xs.length ? Math.max(...xs) - Math.min(...xs) : NaN;
+        };
+        const trues = [gap(q1, 'trueValue'), gap(q2, 'trueValue')];
+        record({
+          key: 'queries',
+          kind: 'task',
+          data: {
+            categories: ['Criteria set 1', 'Criteria set 2'],
+            values: [gap(q1, 'value'), gap(q2, 'value')],
+            trueValues: trues.every(Number.isFinite) ? trues : undefined,
+          },
+          eps,
+          runs: 1,
+          criteria: [criteria1, criteria2],
+          sig,
+        });
+      } else {
+        const iters = Math.floor(Number(config.iterations));
+        const iterations = Number.isFinite(iters) && iters >= 1 ? iters : 5;
+        await apiRunStreaming(
+          {
+            csv_text,
+            criteria1,
+            criteria2,
+            compare_to_truth: admin,
+            models: [task],
+            model_eps: { [task]: eps },
+            model_iterations: { [task]: iterations },
+            measures: [],
+            dataset_filename: dataset.file.name,
+          },
+          (raw: unknown) => {
+            const partial = raw as Results & { error?: string };
+            if (partial?.error) return;
+            const data = (partial.models?.[0] as { data?: Weighing['data'] } | undefined)?.data;
+            if (data) record({ key: task, kind: 'task', data, eps, runs: iterations, criteria: [criteria1, criteria2], sig });
+          },
+          controller.signal
+        );
+      }
+    } catch (e: unknown) {
+      const err = e as { name?: string; message?: string };
+      if (!controller.signal.aborted && err?.name !== 'AbortError') {
+        setError(err?.message ?? 'Run failed');
+      }
+    } finally {
+      setRunning((p) => ({ ...p, task: null }));
+      setWaiting((p) => ({ ...p, task: null }));
+      taskAbort.current = null;
+    }
+  };
+
+  const stopTask = () => {
+    taskAbort.current?.abort();
+    taskAbort.current = null;
+    setRunning((p) => ({ ...p, task: null }));
+    setWaiting((p) => ({ ...p, task: null }));
   };
 
   /**
-   * Handles stopping a running model verification
-   * Aborts the fetch and freezes current results
-   */
-  const handleStopModels = () => {
-    if (modelsAbortRef.current) {
-      modelsAbortRef.current.abort();
-      setIsRunning((prev) => ({ ...prev, models: false }));
-      modelsAbortRef.current = null;
-    }
-  };
-
-  /**
-   * Handles explanation requests when the user clicks a histogram.
+   * Runs adapted DPXPlain for the result on screen.
    *
-   * Runs adapted DPXPlain on the backend: Phase 2 reuses the released scores to
-   * say whether the gap on screen survives the DP noise, then Phase 3 spends the
-   * central budget to name the attribute values that drive it. Nothing about an
-   * individual record leaves the machine -- the only things released are the
-   * noisy influences, the rank bounds, and intervals around them.
-   *
-   * The bar that was clicked does not change the question: DPXPlain explains the
-   * *comparison* between the two criteria sets, so either half asks the same
-   * thing.
+   * Phase 2 reuses the released scores to say whether the gap survives the DP noise, then
+   * Phase 3 spends the central budget to name the attribute values that drive it. Nothing about
+   * an individual record leaves the machine: the only things released are the noisy influences,
+   * the rank bounds, and intervals around them.
    */
-  const handleRequestExplanation = async (
-    graphData: BarGraphData,
-    title: string,
-    _barIndex: number,
-    onProgress?: (done: number, total: number) => void,
-    signal?: AbortSignal
-  ) => {
-    const values = graphData.values ?? [];
-    if (values.length < 2) {
-      throw new Error("Run the measure first \u2014 an explanation needs both released scores.");
-    }
+  const requestExplanation = useCallback(
+    async (onProgress: (done: number, total: number) => void, signal: AbortSignal) => {
+      const shown = results.measure;
+      const values = shown?.data.values ?? [];
+      if (!shown || values.length < 2) throw new Error('Run the measure first — an explanation needs both released scores.');
 
-    // Explain the result that is on screen, not whatever the selector happens to
-    // say now. The two drift apart the moment the user picks a different measure
-    // or edits \u03b5 without re-running: the histogram still shows the old run, and
-    // reading the live controls here would explain a measure the user is not
-    // looking at -- at worst switching a finished TVD result for a Repair run
-    // that takes hours.
-    const row =
-      results?.measures?.find((m: any) => m.title === title) ?? results?.measures?.[0];
-    const key: MeasureKey = row?.measureKey ?? measures.selected;
+      // The explanation spends the budget set in Configuration; the released scores it explains
+      // still come from the run on screen.
+      const cfgEps = Number(config.epsilon);
+      const eps = Number.isFinite(cfgEps) && cfgEps > 0 ? cfgEps : shown.eps;
+      if (!Number.isFinite(eps) || eps <= 0) {
+        throw new Error('Set a positive privacy budget ε in Configuration before asking for an explanation.');
+      }
 
-    // The explanation spends the budget set in Configuration. The released
-    // scores it explains (and their noise, for Phase 2) still come from the run
-    // on screen; only the new Phase-3 releases use this budget. Falls back to the
-    // run's budget if the field is empty or invalid.
-    const cfgEps = Number(config.epsilon);
-    const runEps = Number(row?.epsilon);
-    const eps = Number.isFinite(cfgEps) && cfgEps > 0 ? cfgEps : runEps;
-    if (!Number.isFinite(eps) || eps <= 0) {
-      throw new Error("Set a positive privacy budget \u03b5 in Configuration before asking for an explanation.");
-    }
+      const key = shown.key;
+      return (await apiExplainStreaming(
+        {
+          measure_key: key,
+          criteria1: shown.criteria[0],
+          criteria2: shown.criteria[1],
+          values: [values[0] ?? 0, values[1] ?? 0],
+          stds: shown.data.stdValues ?? null,
+          epsilon: eps,
+          k: 3,
+          gamma: 0.95,
+          tuple_k: key === 'tuple_contribution' ? measures.tupleK : undefined,
+          compare_to_truth: admin,
+          runs: shown.runs,
+        },
+        onProgress,
+        signal
+      )) as never;
+    },
+    [results.measure, config.epsilon, measures.tupleK, admin]
+  );
 
-    const payload: any = {
-      measure_key: key,
-      criteria1,
-      criteria2,
-      values: [values[0] ?? 0, values[1] ?? 0],
-      stds: graphData.stdValues ?? null,
-      epsilon: eps,
-      k: 1,
-      gamma: 0.95,
-      tuple_k: key === "tuple_contribution" ? measures.tupleK : undefined,
-      // Admin mode, same flag the measure run and the queries use. It adds the
-      // true group means and influences beside the released ones.
-      compare_to_truth: compareToTruth,
-      // The values on screen are means of this many releases (Phase 2 needs it).
-      runs: Math.max(1, Number(graphData.runs ?? row?.main?.runs ?? 1) || 1),
-    };
-
-    return (await apiExplainStreaming(payload, onProgress, signal)) as any;
-  };
+  const setsDone = criteria1.length > 0 && criteria2.length > 0;
+  const stepsDone: [boolean, boolean, boolean, boolean, boolean] = [
+    !!dataset,
+    setsDone,
+    // The configuration has working defaults, so it counts as done once the sets are.
+    setsDone && Number(config.epsilon) > 0 && measures.tupleK >= 1,
+    !!measured,
+    !!tested,
+  ];
 
   return (
-    <div className={theme === 'dark' ? 'theme-dark' : 'theme-light'}>
-      <div className={theme === 'dark' ? 'min-h-screen bg-aurora' : 'min-h-screen bg-slate-100'}>
-        <div className={theme === 'dark' ? 'min-h-screen bg-ink-950/70' : 'min-h-screen page-light'}>
-        {/* Header section */}
-        <header className="px-6 py-6">
-          <div className="mx-auto max-w-7xl">
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-4">
-                <Logo
-                  size={64}
-                  isLight={theme === 'light'}
-                  className="shrink-0 drop-shadow-[0_6px_16px_rgba(139,92,246,0.30)]"
-                />
-                <h1 className="text-3xl md:text-5xl font-extrabold tracking-tight">
-                  <span className="brand-gradient">EquiPriv</span>
-                  <span className={theme === 'dark' ? 'text-white' : 'text-slate-900'}>
-                    : Measures for estimating unfairness under Differential Privacy
-                  </span>
-                </h1>
-              </div>
+    <>
+      <main className="sheet" ref={sheetRef}>
+        <DatasetRow dataset={dataset} onPickFile={onPickFile} parseError={parseError} />
 
-              {/* Theme toggle switch */}
-              <div className="flex items-start justify-end">
-                <button
-                  type="button"
-                  aria-label="Toggle light or dark theme"
-                  onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                  className={
-                    'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xl font-semibold whitespace-nowrap transition ' +
-                    (theme === 'dark'
-                      ? 'border-white/20 bg-white/5 text-white hover:bg-white/10'
-                      : 'border-slate-300 bg-white text-slate-900 shadow-sm hover:bg-slate-50')
-                  }
-                >
-                  <div className="relative inline-flex h-5 w-11 items-center rounded-full bg-black/20">
-                    <span
-                      className={
-                        'inline-block h-4 w-4 rounded-full bg-white shadow transform transition-transform duration-200 ' +
-                        (theme === 'light' ? 'translate-x-6' : 'translate-x-1')
-                      }
-                    />
-                  </div>
-                  <span className="hidden md:inline text-2xl font-semibold whitespace-nowrap">
-                    {theme === 'dark' ? 'Dark mode' : 'Light mode'}
-                  </span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </header>
-
-        {/* Main content */}
-        <main className="px-6 pb-10">
-          <div className="mx-auto max-w-7xl">
-            <div>
-              {/* Left panel contains all configuration UI and results display */}
-              <LeftPanel
-                dataset={dataset}
-                setDataset={setDataset}
-                criteria1={criteria1}
-                setCriteria1={setCriteria1}
-                criteria2={criteria2}
-                setCriteria2={setCriteria2}
-                config={config}
-                setConfig={setConfig}
-                measures={measures}
-                setMeasures={setMeasures}
-                compareToTruth={compareToTruth}
-                setCompareToTruth={setCompareToTruth}
-                models={models}
-                setModels={setModels}
-                canRunMeasures={canRunMeasures}
-                canRunModels={canRunModels}
-                runningMeasures={isRunning.measures}
-                runningModels={isRunning.models}
-                results={results}
-                onRunMeasures={async () => {
-                  try {
-                    await handleRunMeasures();
-                  } catch (e: any) {
-                    setError(e?.message ?? "Run failed");
-                    setIsRunning((prev) => ({ ...prev, measures: false }));
-                  }
-                }}
-                onStopMeasures={handleStopMeasures}
-                onRunModels={async () => {
-                  try {
-                    await handleRunModels();
-                  } catch (e: any) {
-                    setError(e?.message ?? "Run failed");
-                    setIsRunning((prev) => ({ ...prev, models: false }));
-                  }
-                }}
-                onStopModels={handleStopModels}
-                onRequestExplanation={handleRequestExplanation}
-                onClearResults={() => setResults(null)}
-              />
-            </div>
-          </div>
-        </main>
-
-        <footer className="px-6 pb-8" />
-
-        {/* Error Modal */}
-        <ErrorModal
-          isOpen={error !== null}
-          message={error ?? undefined}
-          onClose={() => setError(null)}
+        <CriteriaSets
+          columns={columns}
+          criteria1={criteria1}
+          setCriteria1={setCriteria1}
+          criteria2={criteria2}
+          setCriteria2={setCriteria2}
+          editing={editing}
+          setEditing={setEditing}
+          drafts={drafts}
+          setDrafts={setDrafts}
         />
-        </div>
-      </div>
-    </div>
+
+        <ConfigRow
+          epsilon={config.epsilon}
+          setEpsilon={(v) => setConfig({ ...config, epsilon: v })}
+          tupleK={measures.tupleK}
+          setTupleK={(v) => setMeasures({ ...measures, tupleK: v })}
+          admin={admin}
+          setAdmin={setAdmin}
+        />
+
+        <section className="grid pick mpick" aria-label="Choose measure to estimate unfairness">
+          <div className="cell head">
+            <h2>Choose measure to estimate unfairness</h2>
+          </div>
+          <div className="cell body">
+            <div className="row">
+              <Picker
+                options={MEASURE_OPTIONS}
+                value={measures.selected}
+                onChange={(k) => setMeasures({ ...measures, selected: k })}
+                ariaLabel="Measure"
+                name="m"
+                cols={2}
+              />
+              <button
+                className={running.measure ? 'btn running' : 'btn'}
+                type="button"
+                onClick={running.measure ? stopMeasure : runMeasure}
+              >
+                {running.measure && <Spinner />}
+                {running.measure ? 'Stop measure' : 'Run measure'}
+              </button>
+            </div>
+            <p className="need" role="status">
+              {needMeasure}
+            </p>
+          </div>
+        </section>
+
+        <section className="grid pick" id="tpick" aria-label="Compare to downstream tasks’ unfairness">
+          <div className="cell head">
+            <h2>Compare to downstream tasks’ unfairness</h2>
+          </div>
+          <div className="cell body">
+            <div className="row">
+              <Picker
+                options={TASK_OPTIONS}
+                value={task}
+                onChange={setTask}
+                ariaLabel="Downstream task"
+                name="t"
+                cols={3}
+              />
+              <button
+                className={running.task ? 'btn running' : 'btn'}
+                type="button"
+                onClick={running.task ? stopTask : runTask}
+              >
+                {running.task && <Spinner />}
+                {running.task ? 'Stop task' : 'Run task'}
+              </button>
+            </div>
+            <p className="need" role="status">
+              {needTask}
+            </p>
+            {task === 'queries' && (
+              <QueryPanels
+                queries={[
+                  { sql: sql1, attrs: attrs1, description: desc1, agg: aggFn1, onAggChange: setAggFn1 },
+                  { sql: sql2, attrs: attrs2, description: desc2, agg: aggFn2, onAggChange: setAggFn2 },
+                ]}
+              />
+            )}
+          </div>
+        </section>
+
+        <ResultStage
+          results={seen}
+          on={on}
+          onPick={setPicked}
+          running={waiting}
+          done={done}
+          admin={admin}
+          onExplain={() => setExplainOpen(true)}
+          detail={
+            // Both details stand under the scale, so running a task never hides the measure's error curve.
+            <>
+              {(measured || waiting.measure || !(tested || waiting.task)) && (
+                <ErrorBudgetChart
+                  name={measured ? optionOf(measured.key).short : waiting.measure ? optionOf(waiting.measure).short : null}
+                  data={measured?.data ?? null}
+                  running={!!waiting.measure}
+                  admin={admin}
+                  epsRun={measured?.eps ?? 1}
+                  epsilon={Number(config.epsilon) || 1}
+                  setEpsilon={(v) =>
+                    setConfig({
+                      ...config,
+                      epsilon: String(parseFloat(Math.min(EPS_MAX, Math.max(EPS_MIN, v)).toPrecision(2))),
+                    })
+                  }
+                />
+              )}
+              {waiting.task ? (
+                <TaskRunning name={optionOf(waiting.task).short} />
+              ) : tested?.key === 'queries' ? (
+                queryResults && <QueryDetail results={queryResults} admin={admin} />
+              ) : (
+                tested && <ModelDetail name={optionOf(tested.key).short} data={tested.data} admin={admin} />
+              )}
+            </>
+          }
+        />
+
+        <StepMarks sheetRef={sheetRef} done={stepsDone} />
+      </main>
+
+      <ExplanationDialog
+        open={explainOpen}
+        admin={admin}
+        title={results.measure ? optionOf(results.measure.key).label : ''}
+        values={pairOf(results.measure)}
+        request={requestExplanation}
+        onClose={() => setExplainOpen(false)}
+      />
+
+      <ErrorModal isOpen={error !== null} message={error ?? undefined} onClose={() => setError(null)} />
+    </>
+  );
+}
+
+/** The ring that turns while a run is in flight, inside the button that started it. */
+function Spinner() {
+  return (
+    <svg className="spin" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="3" opacity="0.3" />
+      <path d="M12 3a9 9 0 0 1 9 9" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
   );
 }

@@ -1,782 +1,622 @@
+/* Hallmark · theme: werkstatt, on white paper by request · shape: app screen · tone: instrument and poster · signature: the geometric balance
+ * critique: one scale carries every comparison; blue and red code the two fairness criteria sets everywhere, and the standard deviation stays a step quieter than its value
+ * waive 7b: white paper is the owner's choice, for projectors and paper figures · waive 22: --paper is that white
+ * waive 39b: measure and task options stand 60px and action buttons 64px, for a room reading a projector */
+/**
+ * index.css - EquiPriv visual language
+ *
+ * Ported from the "EquiPriv design" sheet: a ruled Bauhaus grid of boxed cells on white
+ * paper, Jost for display and Karla for body, with the two fairness criteria sets coded
+ * blue (set 1) and red (set 2) everywhere they appear -- the coloured fields, the balance
+ * weights, the chart bands, the readout rules and the query panels.
+ *
+ * Two conventions run through the whole sheet:
+ *  - Every action button is the same object: black, 28px, 64px tall, square corners. An
+ *    outlined variant marks a button that only looks at data (Preview) rather than changing it.
+ *  - The standard deviation is always quiet: regular weight, grey, a step below the value it
+ *    belongs to, and it never competes with the number for attention.
+ *
+ * Presenter mode is the default: option rows stand 60px and labels are large, so a room
+ * reading a projector can follow which measure is running.
+ */
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-@layer base {
-  html, body, #root {
-    height: 100%;
-  }
-  body {
-    @apply bg-ink-950 text-white antialiased;
-    font-size: 17px;
-  }
-  ::selection {
-    background: rgba(99,102,241,0.35);
-  }
+@font-face { font-family: Jost;  font-weight: 400; font-display: swap; src: url(/fonts/jost-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: Jost;  font-weight: 600; font-display: swap; src: url(/fonts/jost-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: Jost;  font-weight: 700; font-display: swap; src: url(/fonts/jost-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: Karla; font-weight: 400; font-display: swap; src: url(/fonts/karla-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: Karla; font-weight: 600; font-display: swap; src: url(/fonts/karla-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: Karla; font-weight: 700; font-display: swap; src: url(/fonts/karla-latin-700-normal.woff2) format('woff2'); }
+
+:root {
+  --paper: oklch(100% 0 0);
+  --well: oklch(95.5% 0.004 84);  /* a step darker than the paper: tracks, inputs, hover */
+  --ink: oklch(18% 0.008 60);
+  --ink-2: oklch(27% 0.01 60);
+  --pick: oklch(87% 0.006 84);  /* whatever is selected: an option, an open preview, the result on the scale. Black fill is kept for the buttons that run something */
+  --track: oklch(45% 0.012 62);  /* the slider */
+  --muted: oklch(33% 0.014 62);
+  --rule: oklch(74% 0.008 72);
+  --row-hover: oklch(97% 0.004 84);  /* the other row, under the pointer */
+
+  --set1: oklch(46% 0.2 264);
+  --set2: oklch(50% 0.19 31);
+  --noise: oklch(85% 0.165 92);
+  --soft: oklch(33% 0.01 62);  /* the std beside a value */
+  --sdfill: oklch(88% 0.01 80);
+  --scrim: oklch(18% 0.008 60 / 0.5);
+  --bad: oklch(45% 0.19 25);
+
+  --display: Jost, Futura, 'Century Gothic', sans-serif;
+  --body: Karla, ui-sans-serif, system-ui, sans-serif;
+  --code: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+
+  --box: 3px solid var(--ink);
+  --bar: 2px solid var(--ink);
+  --hair: 1px solid var(--rule);
 }
 
-@layer components {
-  .glass-card {
-    @apply bg-glass backdrop-blur-xl border border-white/10 rounded-2xl shadow-glow;
-  }
-  .glass-card-sm {
-    @apply bg-glass backdrop-blur-xl border border-white/10 rounded-xl shadow-glowSm;
-  }
-  .section-title {
-    @apply text-sm font-semibold tracking-wide text-white;
-  }
-  .muted {
-    @apply text-white/65;
-  }
-  .input {
-    @apply w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-aurora-500/60 text-2xl;
-  }
+* { box-sizing: border-box; min-width: 0; }
+html, body { overflow-x: clip; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 24px/1.4 var(--body);
+}
+h1, h2, h3, h4 {
+  font-family: var(--display);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: -0.005em;
+  line-height: 1.05;
+  margin: 0;
+  text-wrap: balance;
+}
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--set1); outline-offset: 3px; }
+::selection { background: var(--noise); }
+[hidden] { display: none !important; }
 
-  /* Criteria builder <select> elements */
-  .criteria-select {
-    @apply px-3 py-2 rounded-xl bg-slate-900/70 text-white border border-white/20 text-xl;
-  }
-  .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-ink-950;
-    background: linear-gradient(90deg, rgba(14,165,233,0.95), rgba(255,79,216,0.9), rgba(124,255,107,0.9));
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.10), 0 18px 50px rgba(0,0,0,0.55);
-  }
-  .btn-primary:disabled {
-    @apply opacity-50 cursor-not-allowed;
-  }
-  .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-2xl text-white border border-white/10 bg-white/5 hover:bg-white/10;
-  }
-  /* Run buttons: solid gradients with white text, the same on both themes.
-     Violet for the measures, emerald for verification, matching the tint of
-     the option selected above each button. */
-  .btn-run {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-[1.75rem] text-white border border-transparent;
-    background: linear-gradient(90deg, #6366f1, #a855f7 55%, #ec4899);
-    box-shadow: 0 10px 28px rgba(168,85,247,0.30);
-  }
-  .btn-run:hover { filter: brightness(1.06); }
-  .btn-run:disabled {
-    @apply opacity-50 cursor-not-allowed;
-  }
-  .btn-run-models {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-semibold text-[1.75rem] text-white border border-transparent;
-    background: linear-gradient(90deg, #059669, #10b981 55%, #14b8a6);
-    box-shadow: 0 10px 28px rgba(16,185,129,0.26);
-  }
-  .btn-run-models:hover { filter: brightness(1.06); }
-  .btn-run-models:disabled {
-    @apply opacity-50 cursor-not-allowed;
-  }
+/* Lowercase escape hatches: `nc` for headings that should not shout, `eps` for the epsilon
+   glyph, which Jost draws small beside uppercase labels. */
+.nc { text-transform: none; }
+.eps { text-transform: none; font-size: 1.2em; line-height: 0; }
 
-  /* Cooler checkbox styling (fits aurora theme) */
-  .cool-check {
-    appearance: none;
-    width: 18px;
-    height: 18px;
-    border-radius: 6px;
-    border: 1px solid rgba(255,255,255,0.30);
-    background: rgba(255,255,255,0.06);
-    position: relative;
-    cursor: pointer;
-    transition: transform 120ms ease, background 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
-    flex: 0 0 auto;
-  }
-  .cool-check:hover {
-    transform: translateY(-0.5px);
-    border-color: rgba(255,255,255,0.45);
-  }
-  .cool-check:focus {
-    outline: none;
-    box-shadow: 0 0 0 3px rgba(34,211,238,0.20);
-  }
-  .cool-check:checked {
-    border-color: rgba(255,255,255,0.55);
-    background: linear-gradient(135deg, rgba(255,79,216,0.95), rgba(168,85,247,0.85), rgba(34,211,238,0.75));
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.12), 0 10px 26px rgba(255,79,216,0.18);
-  }
-  .cool-check:checked::after {
-    content: '';
-    position: absolute;
-    left: 6px;
-    top: 3px;
-    width: 5px;
-    height: 9px;
-    border: 2px solid rgba(10, 13, 20, 0.95);
-    border-top: 0;
-    border-left: 0;
-    transform: rotate(45deg);
-  }
-  .cool-check-models {
-    appearance: none;
-    width: 18px;
-    height: 18px;
-    border-radius: 6px;
-    border: 1px solid rgba(255,255,255,0.30);
-    background: rgba(255,255,255,0.06);
-    position: relative;
-    cursor: pointer;
-    transition: transform 120ms ease, background 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
-    flex: 0 0 auto;
-  }
-  .cool-check-models:hover {
-    transform: translateY(-0.5px);
-    border-color: rgba(255,255,255,0.45);
-  }
-  .cool-check-models:focus {
-    outline: none;
-    box-shadow: 0 0 0 3px rgba(34,197,94,0.20);
-  }
-  .cool-check-models:checked {
-    border-color: rgba(255,255,255,0.55);
-    background: linear-gradient(135deg, rgba(34,197,94,0.95), rgba(34,197,94,0.85), rgba(234,88,12,0.75));
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.12), 0 10px 26px rgba(34,197,94,0.18);
-  }
-  .cool-check-models:checked::after {
-    content: '';
-    position: absolute;
-    left: 6px;
-    top: 3px;
-    width: 5px;
-    height: 9px;
-    border: 2px solid rgba(10, 13, 20, 0.95);
-    border-top: 0;
-    border-left: 0;
-    transform: rotate(45deg);
-  }
-  /* Radio variants of .cool-check / .cool-check-models, for the measure and
-     model selectors. Only one measure and one model run at a time, so these
-     have to read as mutually exclusive at a glance: round, filled dot. */
-  .cool-radio,
-  .cool-radio-models {
-    appearance: none;
-    width: 18px;
-    height: 18px;
-    border-radius: 9999px;
-    border: 1px solid rgba(255,255,255,0.30);
-    background: rgba(255,255,255,0.06);
-    position: relative;
-    cursor: pointer;
-    transition: transform 120ms ease, background 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
-    flex: 0 0 auto;
-  }
-  .cool-radio:hover,
-  .cool-radio-models:hover {
-    transform: translateY(-0.5px);
-    border-color: rgba(255,255,255,0.45);
-  }
-  .cool-radio:focus { outline: none; box-shadow: 0 0 0 3px rgba(34,211,238,0.20); }
-  .cool-radio-models:focus { outline: none; box-shadow: 0 0 0 3px rgba(34,197,94,0.20); }
-  .cool-radio:checked {
-    border-color: rgba(255,255,255,0.55);
-    background: linear-gradient(135deg, rgba(255,79,216,0.95), rgba(168,85,247,0.85), rgba(34,211,238,0.75));
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.12), 0 10px 26px rgba(255,79,216,0.18);
-  }
-  .cool-radio-models:checked {
-    border-color: rgba(255,255,255,0.55);
-    background: linear-gradient(135deg, rgba(34,197,94,0.95), rgba(34,197,94,0.85), rgba(234,88,12,0.75));
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.12), 0 10px 26px rgba(34,197,94,0.18);
-  }
-  .cool-radio:checked::after,
-  .cool-radio-models:checked::after {
-    content: '';
-    position: absolute;
-    left: 5px;
-    top: 5px;
-    width: 6px;
-    height: 6px;
-    border-radius: 9999px;
-    background: rgba(10, 13, 20, 0.95);
-  }
-  /* Selector rows. The selected state needs a real tint on the light theme:
-     bg-white/10 over a white card is invisible, which left the chosen measure
-     indistinguishable from the other three. */
-  .selector-row {
-    @apply flex items-start gap-3 rounded-2xl border px-4 py-3 cursor-pointer transition-colors;
-  }
-  .selector-row-idle { @apply border-white/10 bg-slate-900/5; }
-  .selector-row-idle:hover { @apply bg-white/5; }
-  .selector-row-active { @apply border-white/25 bg-white/10; }
+.sheet { max-width: 1520px; margin: 24px auto; padding: 0 24px; position: relative; }
+@media (min-width: 1101px) { .sheet { max-width: 1600px; padding: 0 64px; } }
 
-  /* Privacy-budget slider. The default control is a hairline track with a tiny
-     platform thumb; this gives it the same rounded, tinted vocabulary as the
-     rest of the panel, and fills the track up to the thumb so the position
-     reads at a glance. */
-  .eps-slider {
-    appearance: none;
-    height: 10px;
-    border-radius: 9999px;
-    background: rgba(255,255,255,0.12);
-    cursor: pointer;
-    outline: none;
-  }
-  .eps-slider::-webkit-slider-thumb {
-    appearance: none;
-    width: 22px;
-    height: 22px;
-    border-radius: 9999px;
-    background: linear-gradient(135deg, #ff4fd8, #a855f7 55%, #22d3ee);
-    border: 2px solid rgba(255,255,255,0.85);
-    box-shadow: 0 2px 10px rgba(168,85,247,0.45);
-    transition: transform 120ms ease;
-  }
-  .eps-slider::-webkit-slider-thumb:hover { transform: scale(1.08); }
-  .eps-slider::-moz-range-thumb {
-    width: 22px;
-    height: 22px;
-    border-radius: 9999px;
-    background: linear-gradient(135deg, #ff4fd8, #a855f7 55%, #22d3ee);
-    border: 2px solid rgba(255,255,255,0.85);
-    box-shadow: 0 2px 10px rgba(168,85,247,0.45);
-  }
-  .eps-slider:focus-visible { box-shadow: 0 0 0 3px rgba(168,85,247,0.35); }
-
-  .pill {
-    @apply inline-flex items-center gap-2 rounded-full px-3 py-1 text-lg font-normal border border-white/10 bg-white/5 text-white;
-  }
-  .divider {
-    @apply my-6 h-px w-full bg-white/10;
-  }
-  .label {
-    /* Used for headings like “Upload Dataset (CSV)” and “Criteria set 1/2”. */
-    @apply block text-base font-semibold text-white;
-  }
+/* ---------- flow numbers ----------
+ * A big numbered disc on the left border of each step's first cell: 1 dataset, 2 fairness
+ * criteria sets, 3 configuration, 4 measure, 5 downstream tasks. Done steps fill in and get a check; the next
+ * step to do pulses. */
+.cell.set, .pick .cell.head { padding-left: 72px; }
+.cell.set { --pt: 24px; --pr: 24px; --pl: 72px; --up: 6px; --dn: 18px; }  /* its padding, and how the title sits in its bar */
+.step {
+  position: absolute; left: 0; top: 0; width: 84px; height: 84px;
+  translate: -50% -50%; border-radius: 50%; display: grid; place-items: center;
+  font: 700 52px/1 var(--display); z-index: 4; pointer-events: none;
+  background: var(--paper); color: var(--ink); box-shadow: inset 0 0 0 4px var(--ink);
+  transition: background-color .2s cubic-bezier(.23,1,.32,1), color .2s cubic-bezier(.23,1,.32,1);
+  opacity: 0; scale: .6;
+}
+.numeral { position: absolute; inset: 0; width: 100%; height: 100%; }
+.numeral text { font-family: var(--display); font-weight: 700; fill: currentColor; }
+.step.now, .step.done { background: var(--ink); color: var(--paper); }
+.step.now::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%;
+  border: 4px solid var(--ink); animation: ring 1.8s cubic-bezier(.23,1,.32,1) infinite;
+}
+@keyframes ring { from { transform: scale(1); opacity: .7 } to { transform: scale(1.6); opacity: 0 } }
+.step .ok {
+  position: absolute; right: -6px; bottom: -6px; width: 34px; height: 34px; border-radius: 50%;
+  background: var(--paper); color: var(--ink); box-shadow: 0 0 0 3px var(--ink);
+  display: grid; place-items: center; scale: 0;
+  transition: scale .3s cubic-bezier(.34,1.56,.64,1);
+}
+.step.done .ok { scale: 1; }
+.steps-in .step { animation: pop .45s cubic-bezier(.23,1,.32,1) forwards; animation-delay: calc(var(--i) * 140ms); }
+/* ?paper in the address: the marks keep their numbers and drop their state, for a screenshot. */
+.paper .step .ok, .paper .step.now::after { display: none; }
+@keyframes pop { to { opacity: 1; scale: 1 } }
+@media (prefers-reduced-motion: reduce) { .step { opacity: 1; scale: 1 } }
+@media (max-width: 1100px) {
+  .step { width: 64px; height: 64px; font-size: 40px; }
+  .sheet { padding: 0 40px; }
+  .cell.set, .pick .cell.head { padding-left: 52px; }
+  .cell.set { --pl: 52px; }
 }
 
-@layer base {
-  .brand-gradient {
-    background: linear-gradient(
-      90deg,
-      rgba(14,165,233,0.95),
-      rgba(255,79,216,0.9),
-      rgba(168,85,247,0.85)
-    );
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    display: inline-block;
-  }
+/* ---------- the ruled sheet ---------- */
+.grid { display: grid; border-left: var(--box); border-top: var(--box); }
+.grid + .grid { border-top: 0; }
+.cell { border-right: var(--box); border-bottom: var(--box); padding: 24px 24px; }
+.num { font-family: var(--display); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
 
-  .theme-dark {
-    @apply bg-ink-950 text-white;
-  }
-
-  .theme-light {
-    @apply bg-white text-slate-900;
-  }
-
-  .theme-light .bg-aurora {
-    background: radial-gradient(
-      circle at top,
-      rgba(56,189,248,0.35),
-      rgba(236,72,153,0.15),
-      rgba(56,189,248,0.05)
-    );
-  }
-
-  .theme-light .bg-ink-950\/70 {
-    background-color: rgba(255,255,255,0.9);
-  }
-
-  .theme-light .bg-ink-900\/40,
-  .theme-light .bg-ink-900\/70,
-  .theme-light .bg-ink-900\/95,
-  .theme-light .bg-slate-900\/40 {
-    background-color: rgba(15,23,42,0.04);
-  }
-
-  .theme-light .border-white\/10,
-  .theme-light .border-white\/15,
-  .theme-light .border-white\/20 {
-    border-color: rgba(15,23,42,0.20);
-  }
-
-  .theme-light .divider {
-    @apply bg-slate-200;
-  }
-
-  /* In light mode, keep the hierarchy: main text stays dark,
-     but anything that was “grey” in dark mode remains grey (just darker). */
-  .theme-light .text-white {
-    color: #0f172a; /* slate-900 */
-  }
-
-  .theme-light .text-white\/95,
-  .theme-light .text-white\/90 {
-    color: #1f2937; /* slate-800-ish */
-  }
-
-  .theme-light .text-white\/85 {
-    color: #0f172a; /* slate-900 (match primary text) */
-  }
-
-  .theme-light .text-white\/80 {
-    color: #334155; /* slate-700 */
-  }
-
-  .theme-light .text-white\/65 {
-    color: #475569; /* slate-600 */
-  }
-
-  /* Amber marks text that is NOT a differentially private release -- the
-     "without noise" admin line, the Repair cost warning, a failed write.
-     amber-200 is tuned for a dark card and all but vanishes on a light one,
-     so light mode gets the dark end of the same hue rather than a grey. */
-  .theme-light .text-amber-200\/70,
-  .theme-light .text-amber-200\/75,
-  .theme-light .text-amber-200\/80 {
-    color: #92400e; /* amber-800 */
-  }
-
-  .theme-light .muted {
-    @apply text-slate-600;
-  }
-
-  .theme-light .label {
-    @apply text-slate-900;
-  }
-
-  .theme-light .btn-primary {
-    background: linear-gradient(
-      90deg,
-      rgba(14,165,233,0.75),
-      rgba(255,79,216,0.7),
-      rgba(124,255,107,0.7)
-    );
-    box-shadow: 0 0 0 1px rgba(15,23,42,0.06),
-      0 10px 30px rgba(15,23,42,0.18);
-  }
-
+/* Every action button is the same: black, 28px like the configuration labels, 64px tall
+   like a row of options. */
+.btn {
+  height: 64px; border: var(--bar); border-color: var(--ink);
+  background: var(--ink); color: var(--paper); padding: 0 24px;
+  font-size: 28px; font-weight: 700; text-transform: uppercase; cursor: pointer;
+  border-radius: 0; white-space: nowrap; display: inline-flex; align-items: center;
+  justify-content: center; gap: 12px; line-height: 1.05;
 }
+.btn:hover { background: var(--ink-2); border-color: var(--ink-2); }
+/* Preview only looks at the data, so it is outlined; Upload CSV changes it and stays solid. */
+.btn.btn-line { background: transparent; color: var(--ink); border-color: var(--ink); }
+.btn.btn-line:hover { background: var(--well); border-color: var(--ink); }
+/* Preview is a toggle: it keeps its label, size and place, and turns grey while the
+   preview is open, like a chosen option. */
+.btn.btn-line[aria-expanded=true], .btn.btn-line[aria-expanded=true]:hover { background: var(--pick); }
+.btn:active { transform: translateY(1px); }
+.btn[disabled] { opacity: .55; cursor: not-allowed; }
+.btn[disabled]:hover { background: var(--ink); border-color: var(--ink); }
+.btn.btn-line[disabled]:hover { background: transparent; }
 
+/* A run in progress: the button turns outlined and reads Stop, so the same control that
+   started the work ends it. */
+.btn.running { background: transparent; color: var(--ink); border-color: var(--ink); }
+.btn.running:hover { background: var(--well); }
+.btn .spin { width: 22px; height: 22px; flex: none; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .btn .spin { animation: none } }
 
-@layer utilities {
-  /* Light theme: override Tailwind utility colors (utilities layer wins) */
-  .theme-light .text-white { color: #0f172a !important; } /* slate-900 */
-  .theme-light .text-white\/95,
-  .theme-light .text-white\/90 { color: #1f2937 !important; } /* slate-800 */
-  .theme-light .text-white\/80 { color: #334155 !important; } /* slate-700 */
-  .theme-light .text-white\/65 { color: #475569 !important; } /* slate-600 */
-
-  /* Criteria builder menus should be white in light mode */
-  .theme-light .criteria-select {
-    background-color: #ffffff !important;
-    color: #0f172a !important;
-    border-color: #cbd5e1 !important; /* slate-300 */
-  }
-
-  .theme-light .muted { color: rgb(71 85 105) !important; } /* slate-600 */
-  .theme-light .section-title { color: rgb(30 41 59) !important; } /* slate-800 */
-
-  /* Make “grey borders” actually visible in light theme */
-  .theme-light .border-white\/10,
-  .theme-light .border-white\/15,
-  .theme-light .border-white\/20 { border-color: rgba(15,23,42,0.22) !important; }
-
-  /* Inputs / subtle surfaces */
-  .theme-light .bg-white\/5 { background-color: rgba(15,23,42,0.04) !important; }
-  .theme-light .bg-white\/10 { background-color: rgba(15,23,42,0.06) !important; }
-
-  /* Darker light-blue accent for light theme aurora */
-  .theme-light .bg-aurora {
-    background: radial-gradient(
-      circle at top,
-      rgba(14,165,233,0.55),
-      rgba(236,72,153,0.16),
-      rgba(14,165,233,0.07)
-    ) !important;
-  }
+/* ---------- help marks ----------
+ * One rule everywhere: right after the word, .4em away, and 1.15em wide, so a mark is as large
+ * next to its text in the explanation as it is on the sheet. */
+.help { position: relative; display: inline-flex; flex: none; font-size: 28px; }
+.help > button {
+  width: 1.15em; height: 1.15em; border: 2px solid currentColor; background: transparent; color: inherit;
+  font: inherit; cursor: help; padding: 0; border-radius: 0;
 }
-
-
-@layer utilities {
-  /* Light mode: make control/icon borders clearly grey */
-  .theme-light .cool-check {
-    border-color: rgba(15, 23, 42, 0.35) !important;
-  }
-  .theme-light .cool-check:hover {
-    border-color: rgba(15, 23, 42, 0.45) !important;
-  }
-  .theme-light .cool-check:checked {
-    border-color: rgba(15, 23, 42, 0.55) !important;
-  }
-
-  /* The radio variants need the same treatment as .cool-check: their base
-     border is white at 30%, which on the light theme's white rows made every
-     *unselected* radio invisible. Scoped to :not(:checked) so it cannot clobber
-     the gradient the checked state paints. */
-  .theme-light .cool-radio:not(:checked),
-  .theme-light .cool-radio-models:not(:checked) {
-    border-color: rgba(15, 23, 42, 0.35) !important;
-    background: rgba(15, 23, 42, 0.04) !important;
-  }
-  .theme-light .cool-radio:not(:checked):hover,
-  .theme-light .cool-radio-models:not(:checked):hover {
-    border-color: rgba(15, 23, 42, 0.45) !important;
-  }
-  .theme-light .cool-radio:checked,
-  .theme-light .cool-radio-models:checked {
-    border-color: rgba(15, 23, 42, 0.55) !important;
-  }
-  .theme-light .selector-row-idle {
-    background: #ffffff;
-    border-color: rgba(15, 23, 42, 0.12) !important;
-  }
-  .theme-light .selector-row-idle:hover { background: rgba(15, 23, 42, 0.035); }
-  .theme-light .selector-row-active {
-    background: rgba(99, 102, 241, 0.10);
-    border-color: rgba(99, 102, 241, 0.45) !important;
-  }
-  .theme-light .selector-row-active.selector-row-models {
-    background: rgba(34, 197, 94, 0.10);
-    border-color: rgba(34, 197, 94, 0.45) !important;
-  }
-  .theme-light .eps-slider { background: rgba(15, 23, 42, 0.14); }
-
-  /* Any components using border-white/* utilities */
-  .theme-light .border-white\/10,
-  .theme-light .border-white\/15,
-  .theme-light .border-white\/20 {
-    border-color: rgba(15, 23, 42, 0.25) !important;
-  }
+.help > button svg { display: block; width: 100%; height: 100%; }
+.help > button text { font: 700 74px var(--display); fill: currentColor; }
+.xkey .help { font-size: 1em; }
+.help .tip {
+  display: none; position: absolute; z-index: 5; top: calc(100% + 8px); left: 50%;
+  transform: translateX(-50%); width: min(380px, 80vw);
+  background: var(--ink); color: var(--paper); padding: 16px;
+  font: 400 20px/1.4 var(--body); text-transform: none; text-align: left;
 }
+.help:hover .tip, .help:focus-within .tip { display: block; }
 
+/* ---------- 1. header and dataset ---------- */
+.top { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 1.1fr); }
+.top .cell { display: flex; align-items: center; }
+.top h1 { font-size: clamp(48px, 5vw, 72px); }
+.top .sub { font-size: 32px; font-weight: 600; line-height: 1.25; }
+.top .sub p { margin: 0; }
+.data { flex-direction: column; justify-content: center; gap: 12px; text-align: center; }
+.data h2 { font-size: 40px; }
+.data .file { font-family: var(--display); font-weight: 700; font-size: 36px; line-height: 1; overflow-wrap: anywhere; }
+.data .dims { font-weight: 600; font-size: 30px; line-height: 1.2; }
+.data { container-type: inline-size; }
+.data > * { max-width: 100%; }
+.data .acts { display: flex; gap: 12px; justify-content: center; }
+.data .btn { text-align: center; }
+/* Where the two buttons do not fit side by side they stack, both as wide as the wider one. */
+@container (max-width: 410px) { .data .acts { display: grid; } }
+.data input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.acts:has(input[type=file]:focus-visible) label { outline: 3px solid var(--set1); outline-offset: 3px; }
+.data .none { font-weight: 600; color: var(--muted); }
+/* A CSV that failed validation: the reason, in the same red as criteria set 2. */
+.data .bad { font-weight: 600; font-size: 22px; line-height: 1.25; color: var(--bad); text-align: left; }
+/* The drop target covers the whole dataset cell, so a file can be dragged anywhere onto it. */
+.data.drag { background: var(--well); outline: 3px dashed var(--ink); outline-offset: -10px; }
 
-@layer utilities {
-  /* Light mode: any tailwind “text-white*” utilities should not render as white */
-  .theme-light .text-white { color: #0f172a !important; } /* primary text */
+.preview { grid-template-columns: 1fr; }
+.preview table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.preview .wrap { overflow-x: auto; }
+.preview > .cell { padding: 12px 16px; }
+.preview th { font: 700 30px var(--body); text-align: left; border-bottom: var(--bar); padding: 8px 16px 8px 8px; }
+.preview td { border-bottom: var(--hair); padding: 6px 16px 6px 8px; font-size: 30px; }
 
-  .theme-light .text-white\/95,
-  .theme-light .text-white\/90,
-  .theme-light .text-white\/80,
-  .theme-light .text-white\/70,
-  .theme-light .text-white\/65,
-  .theme-light .text-white\/60,
-  .theme-light .text-white\/50,
-  .theme-light .text-white\/40,
-  .theme-light .text-white\/30 {
-    color: #475569 !important; /* slate-600 secondary */
-  }
-
-  /* Also cover “muted” helper text class */
-  .theme-light .muted { color: #475569 !important; }
+/* ---------- 2. the two fairness criteria sets ---------- */
+.sets { grid-template-columns: 1fr 1fr; --crith: 100px; }
+/* The field keeps one height whatever the number of criteria; the list scrolls inside it. When
+   one set opens its editor both grow together, and the other set's list fills the extra room. */
+/* The title stays on one line, as large as the field allows, and everything under it is exactly as
+   wide as the title. */
+.set { --on: var(--ink); --shade: var(--well); color: var(--on); display: grid; gap: 16px; align-content: start; container-type: inline-size; grid-template-columns: max-content; }
+.set h2 { font-size: min(46px, 7.94cqi); white-space: nowrap; position: relative; isolation: isolate; color: var(--paper); margin: calc(-1 * var(--up)) 0 var(--dn); }
+/* Only the title has the colour of its set: a bar from edge to edge of the field, behind the title. */
+.set h2::before {
+  content: ''; position: absolute; z-index: -1; background: var(--field);
+  top: calc(var(--up) - var(--pt)); bottom: calc(-1 * var(--dn)); left: calc(-1 * var(--pl)); width: calc(100cqi + var(--pl) + var(--pr));
 }
-
-
-
-@layer utilities {
-  .theme-light .section-instruction {
-    color: #0f172a !important; /* slate-900 - black */
-  }
-
-  /* CSV helper text grey */
-  .theme-light .upload-helper {
-    color: #475569 !important; /* slate-600 */
-  }
-
-  /* Hint boxes not transparent: remove opacity in light mode for .hint-box (if present) */
-  .theme-light .hint-box {
-    background-color: rgba(247,249,255,1) !important;
-  }
-
-  /* Make blue a bit darker (redundant if previous changes exist) */
-  .brand-gradient, .btn-primary, .btn-run {
-    /* keep as-is; individual gradients adjusted earlier */
-  }
+.set > :not(h2) { width: 0; min-width: 100%; }
+.set p { margin: 0; font-size: 32px; line-height: 1.25; }
+.set .crit {
+  list-style: none; margin: 0; padding: 12px 14px; display: grid; gap: 12px;
+  align-content: start; height: var(--crith); overflow-y: auto; background: var(--shade);
+  scrollbar-color: var(--on) transparent;
 }
-
-
-@layer utilities {
-  /* Dark mode: make theme switch track slightly lighter */
-  .theme-dark .bg-black\/20 {
-    background-color: rgba(255, 255, 255, 0.18) !important;
-  }
+.set .crit.none { font-size: 30px; line-height: 1.25; }
+.set .crit li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; font-size: 30px; line-height: 1.25; }
+.set .crit li + li { border-top: 1px solid var(--on); padding-top: 12px; }
+.set .x {
+  flex: none; width: 44px; height: 44px; border: 2px solid var(--on); background: transparent;
+  color: var(--on); font: 700 32px/1 var(--display); cursor: pointer; padding: 0; border-radius: 0;
 }
-
-
-
-@layer utilities {
-  /* Light mode: dataset preview text should be black */
-  .theme-light table,
-  .theme-light thead,
-  .theme-light tbody,
-  .theme-light tr,
-  .theme-light th,
-  .theme-light td {
-    color: #0f172a !important; /* slate-900 */
-  }
+.set .x:hover { background: var(--shade); }
+.set .tailrow { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.set .count { font-weight: 600; font-size: 30px; font-variant-numeric: tabular-nums; }
+.set .btn { justify-self: start; background: transparent; border-color: var(--on); color: var(--on); }
+.set .btn:hover { background: transparent; border-color: var(--on); outline: 2px solid var(--on); }
+.set .btn[disabled]:hover { outline: 0; }
+.set .ed { border-top: 2px solid var(--on); padding-top: 16px; }
+.set .ed .line { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 32px; line-height: 1.25; }
+.set .ed .line .unit { display: inline-flex; gap: 12px; align-items: center; max-width: 100%; }
+/* The buttons have a row of their own, so they stay in place whatever columns are chosen. */
+.set .ed .acts { display: flex; gap: 12px; flex: 0 0 100%; }
+.set select[aria-invalid=true] { outline: 3px solid var(--noise); outline-offset: 2px; }
+.set select {
+  background: var(--shade); color: var(--on); border: 2px solid var(--on); padding: 4px 12px;
+  font: 700 30px/1.3 var(--body); border-radius: 0; cursor: pointer;
+  /* As wide as what is chosen, not as the longest column name, so the criterion reads as a line. */
+  field-sizing: content; max-width: 100%;
 }
+.set select option { color: var(--ink); background: var(--paper); }
+.set :focus-visible { outline-color: var(--on); }
+.s1 { --field: var(--set1); }
+.s2 { --field: var(--set2); }
+.sets.editing .set:not(.open) { grid-template-rows: auto minmax(0, 1fr) auto; align-content: stretch; }
+.sets.editing .set:not(.open) .crit { height: auto; min-height: var(--crith); }
+@media (min-width: 1101px) and (max-width: 1300px) { .sets { --crith: 138px } }
 
-
-@layer utilities {
-  /* Light mode: column selectors lighter */
-  .theme-light select,
-  .theme-light option {
-    background-color: #f8fafc; /* slate-50 */
-    color: #334155; /* slate-700 */
-    border-color: #cbd5e1; /* slate-300 */
-  }
+/* ---------- 3. configuration ---------- */
+.ctl { grid-template-columns: minmax(0, 1.212fr) minmax(0, 0.706fr) minmax(0, 1fr); }
+.ctl .cell { padding: 33px 16px; display: flex; align-items: center; justify-content: center; gap: 11px; flex-wrap: wrap; }
+/* Room for the step mark on the first cell's border, where the centred line would reach it. */
+@media (max-width: 1500px) { .ctl .cell:first-child { padding-left: 64px; } }
+.ctl .lab { font-family: var(--display); font-weight: 700; text-transform: uppercase; font-size: 28px; }
+.ctl input[type=number] {
+  font-variant-numeric: tabular-nums; width: 96px; border: var(--bar); background: var(--well);
+  padding: 4px 10px; font-family: var(--display); font-weight: 700; font-size: 28px;
+  line-height: 1.4; border-radius: 0;
 }
-
-
-@layer components {
-  /* Smaller, non-bold remove buttons inside criteria pills */
-  .pill button {
-    @apply text-xs font-normal;
-  }
+/* No arrow buttons: they cover the last digit, and the arrow keys do the same. */
+.ctl input[type=number] { appearance: textfield; -moz-appearance: textfield; }
+.ctl input[type=number]::-webkit-inner-spin-button, .ctl input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.switch {
+  appearance: none; width: 76px; height: 40px; border: var(--bar); background: var(--well);
+  position: relative; cursor: pointer; margin: 0; border-radius: 0;
 }
-
-
-@layer utilities {
-  /* Light mode: legend text & swatch outlines */
-  .theme-light .legend-text { color: #0f172a !important; } /* slate-900 */
-  .theme-light .legend-swatch { border: 1px solid #0f172a !important; }
-
-  /* Light mode: make histogram category captions black */
-  .theme-light .chart-caption { color: #0f172a !important; }
-
-  /* Light mode: interactive question mark icon should be dark grey */
-  .theme-light .text-white\/45 { color: #475569 !important; } /* slate-600 */
-
-  /* Light mode: make floating info boxes (Tooltip/Hint/Explain) solid, not transparent */
-  .theme-light .bg-ink-900\/95,
-  .theme-light .bg-ink-950\/95 {
-    background-color: #ffffff !important;
-  }
-  .theme-light .bg-white\/5 {
-    background-color: #f8fafc !important; /* slate-50 */
-  }
-  .theme-light .border-white\/10,
-  .theme-light .border-white\/15,
-  .theme-light .border-white\/20 {
-    border-color: #cbd5e1 !important; /* slate-300 */
-  }
-  .theme-light .shadow-glowSm,
-  .theme-light .shadow-glow {
-    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12) !important;
-  }
-
-  /* Light mode: less bold bar/legend colors (softer fills) */
-  .theme-light .bg-sky-600\/70 { background-color: rgba(14,165,233,0.45) !important; }
-  .theme-light .bg-sky-400\/70 { background-color: rgba(56,189,248,0.40) !important; }
-  .theme-light .bg-fuchsia-600\/70 { background-color: rgba(217,70,239,0.42) !important; }
-  .theme-light .bg-fuchsia-400\/70 { background-color: rgba(232,121,249,0.38) !important; }
-
-  /* Light mode: softer model colors (green/orange) */
-  .theme-light .bg-emerald-600\/70 { background-color: rgba(5,150,105,0.42) !important; }
-  .theme-light .bg-emerald-400\/70 { background-color: rgba(52,211,153,0.36) !important; }
-  .theme-light .bg-orange-600\/70 { background-color: rgba(234,88,12,0.42) !important; }
-  .theme-light .bg-orange-400\/70 { background-color: rgba(251,146,60,0.36) !important; }
-
-  /* Light mode: ensure info box text is dark */
-  .theme-light [role="tooltip"] { color: #0f172a !important; }
-  .theme-light [role="tooltip"] .text-white\/95,
-  .theme-light [role="tooltip"] .text-white\/90,
-  .theme-light [role="tooltip"] .text-white\/80 { color: #334155 !important; } /* slate-700 */
+.switch::after {
+  content: ''; position: absolute; top: 4px; left: 4px; width: 28px; height: 28px;
+  background: var(--ink); transition: transform .16s cubic-bezier(.23,1,.32,1);
 }
+.switch:checked { background: var(--ink); }
+.switch:checked::after { background: var(--paper); transform: translateX(36px); }
 
+/* ---------- 4/5. the pickers ---------- */
+.pick { grid-template-columns: minmax(0, 1fr); }
+.pick .head { padding-top: 30px; padding-bottom: 15px; border-bottom: 0; }
+.pick h2 { font-size: 40px; }
+.pick .body { padding-top: 8px; padding-bottom: 29px; }
+.pick .row { display: flex; gap: 20px; align-items: center; }
+.pick .row .seg { flex: 1; }
+.pick .row > .btn { width: 220px; height: 72px; padding: 0 8px; }
+.need { margin: 16px 0 0; font-weight: 700; font-size: 28px; display: flex; align-items: center; gap: 12px; }
+.need::before { content: ''; width: 20px; height: 20px; background: var(--ink); flex: none; }
+.need:empty { display: none; }
+.need.bad { color: var(--bad); }
+.need.bad::before { background: var(--bad); }
 
-@layer utilities {
-  /* Light mode: hint + explanation + tooltip boxes should look like light theme */
-  .theme-light .bg-ink-900\/95,
-  .theme-light .bg-ink-950\/95 {
-    background-color: #ffffff !important;
-  }
-
-  .theme-light .shadow-glowSm,
-  .theme-light .shadow-glow {
-    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.15) !important;
-  }
-
-  .theme-light .light-black {
-    color: #0f172a !important; /* slate-900 */
-  }
-
-  /* Legend text black in light mode */
-  .theme-light .legend-text {
-    color: #0f172a !important;
-  }
+.seg {
+  display: grid; grid-template-columns: repeat(var(--cols, 3), auto); gap: 2px;
+  background: var(--ink); border: var(--bar); container-type: inline-size; --fk: 2.72;
 }
-
-
-@layer utilities {
-  .theme-light .bg-ink-900\/95,
-  .theme-light .bg-ink-950\/95 {
-    background-color: #ffffff !important;
-  }
-  .theme-light .bg-ink-900\/95 *,
-  .theme-light .bg-ink-950\/95 * {
-    color: #0f172a !important;
-  }
+/* Each option is a choice plus its own help mark. The label size follows the row's width
+   (a share of it, 22 to 33px; 20px on a phone), so the longest label and its mark always fit
+   on one line. */
+.seg .opt { position: relative; display: flex; height: 68px; background: var(--paper); }
+.seg .opt:hover:not(.on) { background: var(--well); }
+.seg .opt.on { background: var(--pick); }
+/* The label and its help mark are centred together. The button's click area is the whole option. */
+.seg .opt { align-items: center; justify-content: center; gap: 11px; }
+.seg .choice {
+  border: 0; background: transparent; color: inherit; padding: 0; font-weight: 700;
+  font-size: clamp(22px, calc(var(--fk) * 1cqi), 33px); line-height: 1.2; cursor: pointer; white-space: nowrap;
 }
+.seg .choice::before { content: ''; position: absolute; inset: 0; }
+.seg .choice:focus-visible { outline: none; }
+.seg .choice:focus-visible::before { outline: 3px solid var(--set1); outline-offset: -6px; }
+.seg .help { position: static; }
+.seg .help > button { position: relative; z-index: 1; }
+.seg .help .tip { width: min(440px, 80vw); z-index: 6; font-size: 22px; white-space: normal; font-weight: 400; }
+@media (max-width: 1300px) { .seg .long { display: none } .seg { --fk: 3 } }
+@media (max-width: 1240px) { .pick .row { flex-direction: column; align-items: flex-start !important } .pick .row .seg { align-self: stretch } }
+@media (max-width: 600px) { .seg .long { display: none } .seg .choice { font-size: 20px } .help { font-size: 24px } }
+/* On a phone a tip is centred on its row, since its mark can be near either edge. */
+@media (max-width: 600px) { .ctl .cell, .xkey { position: relative } .ctl .help, .xkey .help { position: static } .xkey .help { font-size: 16px } .xkey .tip { font-size: 16px } }
 
+/* ---------- the result row: one scale, its table of runs, and the trade-off chart ----------
+ * Its text is as large as in the steps above: 28px like the configuration labels, 32px for the
+ * titles (--r and --rh). The two details, which stand beside the scale in the paper, go under
+ * it here, or that would not fit. With ?paper in the address the row is sized as a figure instead: two scales
+ * stand side by side across a 7in page, where 23px prints at 6.8pt, the smallest text there. */
+.stage { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); --r: 28px; --rh: 32px; }
+.stage > .weigh { grid-column: 1 / -1; }
+/* One detail alone takes the whole row. */
+.stage:not(:has(> .task)) > .curve, .stage:not(:has(> .curve)) > .task { grid-column: 1 / -1; }
+.paper .stage { grid-template-columns: minmax(0, 845px) minmax(0, 1fr); --r: 23px; --rh: 24px; }
+.stage > .cell { padding: 12px 16px; }
+/* Numbers come in three sizes: a noisy value, a true one, and --r for all that supports them:
+   std, axis ticks, bar labels, the slider. */
+/* A section like the others, but not a step: nothing is chosen here, so it has no number. */
+.stage > .rhead { grid-column: 1 / -1; padding: 16px 24px 12px 72px; }
+.rhead h2 { font-size: 40px; }
+.weigh { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 24px; align-items: center; }
+.paper .stage > .weigh, .paper .stage > .err { grid-column: auto !important; }
+.paper .stage > .weigh { grid-template-columns: minmax(0, 172px) minmax(0, 1fr); gap: 6px; padding: 12px 8px; }
 
-@layer utilities {
-  /* Light mode: make hint + explanation match info tooltip styling */
-  .theme-light .info-popover {
-    background-color: #ffffff !important;
-    color: #0f172a !important;
-    border-color: #cbd5e1 !important;
-  }
-  .theme-light .info-popover * {
-    color: #0f172a !important;
-  }
+/* A measure on the scale can be explained: pointing at it shows the prompt, like the help marks. */
+.bal { position: relative; align-self: stretch; display: grid; place-items: center; margin: -12px 0 -12px -16px; padding: 12px 0 12px 16px; }
+.bal.can { cursor: pointer; }
+.bal.can:hover { background: var(--well); }
+.prompt { position: absolute; z-index: 5; bottom: 6px; left: 50%; translate: -50% 0; border: 0; background: var(--ink); color: var(--paper); padding: 8px 12px; font: 600 24px/1.2 var(--body); white-space: nowrap; cursor: pointer; opacity: 0; }
+.bal.can:hover .prompt, .prompt:focus-visible { opacity: 1; }
+.scale { display: block; width: 100%; max-height: 260px; overflow: visible; }
+.paper .scale { max-height: 220px; }
+.scale .ink { fill: var(--ink); }
+.scale .pin { fill: var(--paper); stroke: var(--ink); stroke-width: 5; }
+.scale .w1 { fill: var(--set1); }
+.scale .w2 { fill: var(--set2); }
+.scale .empty { fill: none; stroke-width: 5; stroke-dasharray: 12 8; }
+.scale .empty.o1 { stroke: var(--set1); }
+.scale .empty.o2 { stroke: var(--set2); }
+.scale .ghost { fill: none; stroke: var(--ink); stroke-width: 3; stroke-dasharray: 7 5; }
+
+.wbox { container-type: inline-size; }
+.wt { width: 100%; border-collapse: collapse; font-size: clamp(12px, 3.22cqi, var(--r)); line-height: 1.15; font-variant-numeric: tabular-nums; }
+.paper .wt { font-size: 23px; }
+.wt .c4 { width: 12.2%; }
+.wt .c4.n { width: 17%; }
+.wt .c2 { width: 24%; }
+.paper .wt .c4 { width: 76px; }
+.paper .wt .c4.n { width: 121px; }
+.wt thead th { font: 700 1.15em/1.15 var(--display); text-align: center; padding: .4em .2em 0; white-space: nowrap; }
+.wt .h1 { border-top: 8px solid var(--set1); }
+.wt .h2 { border-top: 8px solid var(--set2); }
+.wt thead .sub th { font: 400 1em/1.15 var(--body); color: var(--soft); padding: .1em .2em .35em; }
+.wt tbody { border-top: var(--bar); border-bottom: var(--bar); }
+.wt tbody tr + tr { border-top: var(--bar); }
+.wt td { padding: .3em .1em; text-align: center; white-space: nowrap; }
+.wt th[scope=row] { text-align: left; padding: 0; }
+.wt .nm { display: flex; align-items: center; gap: .35em; width: 100%; min-height: 3em; border: 0; background: transparent; color: inherit; padding: .3em .2em; font: 700 1em/1.12 var(--body); text-align: left; white-space: nowrap; }
+.wt small { display: block; font-size: 1em; font-weight: 400; }
+.wt .nv b { display: block; font: 700 1.24em/1.05 var(--display); }
+.wt .nv .sd { font-size: 1em; letter-spacing: -.01em; }
+.wt .tv { font: 400 1.08em/1.1 var(--display); }
+/* The row's number is its step's: filled once that step has run, like the marks on the left. */
+.wt .disc { position: relative; flex: none; width: 1.6em; height: 1.6em; border-radius: 50%; display: grid; place-items: center; font: 700 1em/1 var(--display); background: var(--ink); color: var(--paper); box-shadow: inset 0 0 0 2px var(--ink); }
+.wt .todo .disc { background: transparent; color: var(--ink); }
+.wt .todo { color: var(--muted); }
+.wt .todo .bar { display: block; height: 12px; width: min(100%, 320px); margin: 8px auto 2px; }
+/* The shaded row is the one on the scale; the other can be chosen. */
+/* Choosing the other row swaps the two: the grey, the solid line and the scale cross over together
+   (Balance.tsx moves the weights in the same time). */
+.wt tbody tr { transition: background-color .42s cubic-bezier(.65,0,.35,1); }
+.wt .on { background: var(--pick); }
+.wt tbody tr:not(.todo), .wt tbody button { cursor: pointer; }
+.wt tbody tr:not(.todo):not(.on):hover { background: var(--row-hover); }
+/* The line a row is drawn with on the scale: solid, dashed, or not on it. */
+.wt .ln { position: relative; flex: none; width: .95em; height: 5px; }
+.wt .ln::before, .wt .ln::after { content: ''; position: absolute; left: 0; right: 0; transition: opacity .42s cubic-bezier(.65,0,.35,1); }
+.wt .ln::before { top: 0; border-top: 5px solid currentColor; }
+.wt .ln::after { top: 1px; border-top: 3px dashed currentColor; opacity: 0; }
+.wt .ln.dash::before, .wt .ln.none::before { opacity: 0; }
+.wt .ln.dash::after { opacity: 1; }
+
+/* The std: quiet grey text, regular weight, right after the value it belongs to. */
+.sd { display: inline-block; line-height: 1; color: var(--soft); font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* One height whatever stands beside the scale, so the page does not move when the rows swap. */
+.err { display: flex; flex-direction: column; min-height: 344px; }
+.paper .err { min-height: 268px; }
+/* A detail that is new on the page fades in. */
+.err .wait { flex: 1; display: grid; place-items: center; margin: 0; font-size: var(--r); color: var(--muted); }
+.err > * { animation: arrive .3s cubic-bezier(.23,1,.32,1); }
+@keyframes arrive { from { opacity: 0 } }
+.ehead { min-height: 34px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.ehead h3 { font-size: var(--rh); text-transform: none; }
+.plot { flex: 1 1 auto; position: relative; min-height: 168px; margin-top: 4px; font-size: var(--r); }
+.plot svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.plot text { fill: var(--ink); }
+.plot .yt { font-weight: 600; }
+.plot .none { fill: var(--muted); stroke: var(--paper); stroke-width: 8; paint-order: stroke; }
+.plot .gr { stroke: var(--rule); }
+.plot .ax { fill: none; stroke: var(--ink); stroke-width: 2; }
+.plot .c1 line { stroke: var(--set1); stroke-width: 4; }
+.plot .c2 line { stroke: var(--set2); stroke-width: 4; }
+.plot .c1 polygon { fill: var(--set1); opacity: .2; }
+.plot .c2 polygon { fill: var(--set2); opacity: .2; }
+.plot .k1, .plot .k2 { stroke: var(--ink); stroke-width: 2; }
+.plot .k1, .plot .t1 { fill: var(--set1); }
+.plot .k2, .plot .t2 { fill: var(--set2); }
+.plot .t1, .plot .t2 { font-weight: 700; }
+
+/* The epsilon slider: a dark grey dot and a track that fills up to it, as wide as the plot. */
+.sl { display: flex; align-items: center; font: 700 var(--r) var(--display); --p: 66.67%; }
+/* The value stands right against the slider it belongs to. */
+.sl span { flex: none; display: flex; justify-content: flex-end; padding-right: 8px; white-space: nowrap; }
+.sl input { -webkit-appearance: none; appearance: none; height: 30px; margin: 0; background: transparent; cursor: pointer; }
+.sl input:active { cursor: grabbing; }
+.sl input:focus-visible { outline: 3px solid var(--set1); outline-offset: 2px; }
+.sl input::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(to right, var(--track) var(--p), var(--well) var(--p)); border: 1px solid var(--ink); }
+.sl input::-moz-range-track { height: 6px; background: var(--well); border: 1px solid var(--ink); }
+.sl input::-moz-range-progress { height: 6px; background: var(--track); }
+.sl input::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; border-radius: 50%; background: var(--track); border: 3px solid var(--paper); box-shadow: 0 0 0 2px var(--ink); margin-top: -12px; }
+.sl input::-moz-range-thumb { box-sizing: border-box; width: 28px; height: 28px; border-radius: 50%; background: var(--track); border: 3px solid var(--paper); box-shadow: 0 0 0 2px var(--ink); }
+.sl input:hover::-webkit-slider-thumb { background: var(--ink-2); }
+.sl input:hover::-moz-range-thumb { background: var(--ink-2); }
+
+/* ---------- the explanation: the groups DPXPlain released ---------- */
+.xd { border: var(--box); background: var(--paper); color: var(--ink); padding: 0; width: 1072px; max-width: 94vw; max-height: 90vh; overflow: visible; container-type: inline-size; }
+/* Everything in the window follows its width, up to the sizes of the page: 28px, and 32px for the title. */
+.xhead, .xbody { font-size: clamp(14px, 2.63cqi, 28px); }
+.paper .xd { width: 800px; }
+.paper .xhead, .paper .xbody { font-size: 23px; }
+.xd::backdrop { background: var(--scrim); }
+/* The title is centred on the window, not on what the close button leaves of it. */
+.xd .xhead { min-height: 52px; display: grid; grid-template-columns: minmax(36px, 1fr) auto minmax(36px, 1fr); align-items: center; gap: 8px; padding: 6px 4px; border-bottom: var(--bar); }
+.xd h3 { grid-column: 2; font-size: 1.15em; text-transform: none; text-align: center; }
+.paper .xd h3 { font-size: 24px; }
+.xd h3 span { white-space: nowrap; }
+.xd .xx { grid-column: 3; justify-self: end; width: 36px; height: 36px; border: var(--bar); background: transparent; font: 700 26px/1 var(--display); cursor: pointer; padding: 0; border-radius: 0; }
+.xd .xx:hover { background: var(--well); }
+/* The scale. Under the title everything is one font in one size; the group and its noisy value are bold. */
+.iscale { position: relative; margin: 6px 12px 4px; }
+.iscale svg { display: block; }
+.iscale .ink { fill: var(--ink); }
+.iscale .pin { fill: var(--paper); stroke: var(--ink); stroke-width: 3; }
+.iscale .w1 { fill: var(--set1); }
+.iscale .w2 { fill: var(--set2); }
+.wl { position: absolute; translate: -50% 0; text-align: center; font: 400 1em/1.16 var(--body); font-variant-numeric: tabular-nums; }
+.wl .wname { display: block; font-weight: 700; overflow-wrap: anywhere; }
+.wl .wn { display: block; white-space: nowrap; }
+.wl .whole { white-space: nowrap; }
+.wl:not(.one) .wn span { display: block; }
+/* A group's name stays on one line. Only where three names cannot stand side by side, as on a phone, do they wrap. */
+.wl.one .wname { white-space: nowrap; }
+.wl b { font-weight: 700; }
+.iscale .side { position: absolute; bottom: 0; font-size: 1em; font-weight: 700; line-height: 1; }
+.iscale .s-l { left: 0; }
+.iscale .s-r { right: 0; }
+/* One legend, centred, with equal gaps. */
+.xkey { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 28px; margin: 0; padding: 6px 12px; border-top: var(--hair); font-size: 1em; line-height: 1.3; }
+.xkey li { display: flex; align-items: center; gap: 8px; }
+.xkey li > i { position: relative; flex: none; width: .78em; height: .78em; }
+.xkey li > .nkey { background: linear-gradient(135deg, var(--set1) 50%, var(--set2) 50%); }
+.wh { position: absolute; top: 50%; height: 3px; background: var(--ink); transform: translateY(-50%); }
+.wh::before, .wh::after { content: ''; position: absolute; top: -6px; width: 3px; height: 15px; background: var(--ink); }
+.wh::before { left: 0; }
+.wh::after { right: 0; }
+@media (max-width: 700px) {
+  .xd h3 { font-size: 20px; }
+  .xd h3 span { white-space: normal; }
+  .xkey { font-size: 16px; gap: 4px 16px; }
 }
+/* While the predicates are being scored, and when nothing came back. */
+.xd .xnote { padding: 16px 12px; font-size: 1em; line-height: 1.35; }
+.xd .xnote p { margin: 0 0 8px; }
+.xd .xnote p:last-child { margin-bottom: 0; }
+.bar { height: 20px; border: var(--bar); background: var(--well); margin: 16px 0 12px; }
+.bar > i { display: block; height: 100%; background: var(--ink); transform-origin: left; transition: transform .2s linear; }
 
+/* ---------- step 5, aggregate queries: the queries, under the picker ---------- */
+/* The two bars meet, like those over the results; the room between the queries is inside them. */
+.queries { display: grid; grid-template-columns: 1fr 1fr; margin-top: 26px; }
+.queries .q { padding: 18px 12px 0 0; border-top: 8px solid var(--set1); }
+.queries .q2 { border-color: var(--set2); padding: 18px 0 0 12px; }
+.q .qhead { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.q h3 { font-size: min(36px, 5.3cqi); text-transform: none; }
+/* Smaller than the titles and the options above it, also to the eye: a monospaced letter looks
+   about a sixth larger than the body face at the same size. And never so large that the longest
+   line (--n characters, .602em each) is cut off. */
+.q { container-type: inline-size; }
+.q pre { font: 400 min(28px, 4.6cqi, calc(165cqi / var(--n, 40)))/1.33 var(--code); margin: 0; overflow-x: auto; cursor: help; }
+.q p { margin: 0; font-size: 21px; }
+/* No colour: the bar above each query already carries its set's. Bold marks the criterion's columns. */
+.q .sqlattr { font-weight: 700; }
 
-@layer utilities {
-  /* Light mode: force hint & explanation popups to light theme */
+/* ---------- beside the scale: a model's gaps, or the queries' groups ---------- */
+.mb { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 0; font-size: var(--r); }
+.mr { display: grid; grid-template-columns: 3em minmax(0, 1fr) 3.4em; align-items: center; font-weight: 700; }
+.mt { position: relative; height: 72px; }
+.mt .gl { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--rule); }
+.mt .gl:first-child { width: 2px; background: var(--ink); }
+.mt .fl { position: absolute; left: 0; top: 14px; bottom: 14px; }
+.mb.adm .mr { grid-template-columns: 3em minmax(0, 1fr) 3.4em 3em; }
+.mr b, .mr em, .mr.hd span { text-align: right; font-style: normal; font-weight: 400; font-variant-numeric: tabular-nums; }
+.mr b { font-weight: 700; }
+.mr.hd { color: var(--soft); }
+.mr.ax { font-weight: 400; }
+.mr.ax .mt { height: 1.13em; }
+.mr.ax .mt span { position: absolute; bottom: 0; translate: -50% 0; line-height: 1; }
+/* Both charts share the rows, so their bars stand on one line even when a caption wraps. */
+.qr { flex: 1; display: grid; grid-template-rows: minmax(0, 1fr) auto; column-gap: 20px; padding-top: 8px; font-size: var(--r); }
+.cols { grid-row: span 2; min-width: 0; margin: 0; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); grid-template-rows: subgrid; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.cols > div { display: grid; grid-template-rows: 1.25em minmax(90px, 1fr) auto; justify-items: center; }
+.cols.adm > div { grid-template-rows: 1.25em 1.35em minmax(90px, 1fr) auto; }
+.cols em { font-style: normal; }
+/* The names of the two rows of numbers, once, on the left. */
+.rh { display: grid; grid-auto-rows: 1.25em; line-height: 1.2; color: var(--soft); }
+.cols b { font-weight: 700; }
+.cols .col { position: relative; width: 60%; max-width: 72px; border-bottom: 2px solid var(--ink); }
+.paper .cols .col { max-width: 36px; }
+.cols .col i { position: absolute; left: 0; right: 0; bottom: 0; }
+.cols figcaption { grid-column: 1 / -1; text-align: center; font-weight: 700; }
+/* AVG / MEDIAN, per query: a two-option version of the measure picker. */
+.agg { display: inline-flex; border: var(--bar); background: var(--ink); gap: 2px; }
+.agg button { border: 0; background: var(--paper); color: var(--ink); font: 700 min(28px, 4.1cqi)/1 var(--display); padding: 4px 12px; cursor: pointer; }
+.agg button[aria-pressed=true] { background: var(--pick); }
+.agg button:hover[aria-pressed=false] { background: var(--well); }
 
-  /* Popup containers */
-  .theme-light .info-popover,
-  .theme-light .bg-ink-900\/95,
-  .theme-light .bg-ink-950\/95 {
-    background-color: #ffffff !important;
-    border-color: #cbd5e1 !important;
-  }
+/* A floating window describing a query, shown while the pointer is over its SQL. */
+.qdesc { position: fixed; z-index: 9999; left: 0; top: 0; pointer-events: none; width: min(34rem, calc(100% - 2rem)); background: var(--ink); color: var(--paper); border: var(--bar); padding: 16px; font: 400 20px/1.4 var(--body); }
+.qdesc b { display: block; font-weight: 700; margin-bottom: 8px; }
 
-  /* Popup text */
-  .theme-light .info-popover,
-  .theme-light .info-popover *,
-  .theme-light .bg-ink-900\/95 *,
-  .theme-light .bg-ink-950\/95 * {
-    color: #0f172a !important;
-  }
+/* ---------- error dialog ---------- */
+.ed-modal { border: var(--box); background: var(--paper); color: var(--ink); padding: 0; width: min(42rem, 92vw); }
+.ed-modal::backdrop { background: var(--scrim); }
+.ed-modal .xhead { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px; border-bottom: var(--box); }
+.ed-modal h3 { font-size: 34px; }
+.ed-modal .msg { padding: 24px; font-size: 24px; line-height: 1.4; white-space: pre-wrap; }
 
-  /* ...except amber, which is not decoration here: inside the explanation
-     dialog it marks text that is NOT a differentially private release -- the
-     "without noise" admin line, a failed write, the Repair cost warning. The
-     blanket rule above is `.bg-ink-950/95 *` with !important, so a selector of
-     equal specificity loses to it; naming the container as well wins, and the
-     line keeps reading as a warning rather than as body text. */
-  .theme-light .bg-ink-900\/95 .text-amber-200\/70,
-  .theme-light .bg-ink-900\/95 .text-amber-200\/75,
-  .theme-light .bg-ink-900\/95 .text-amber-200\/80,
-  .theme-light .bg-ink-950\/95 .text-amber-200\/70,
-  .theme-light .bg-ink-950\/95 .text-amber-200\/75,
-  .theme-light .bg-ink-950\/95 .text-amber-200\/80 {
-    color: #92400e !important; /* amber-800 */
-  }
-
-  /* Remove dark overlay behind explanation in light mode */
-  .theme-light .bg-black\/60 {
-    background-color: rgba(15, 23, 42, 0.08) !important;
-  }
+@media (max-width: 1380px) { .weigh { grid-template-columns: minmax(0, 280px) minmax(0, 1fr); gap: 16px } }
+@media (max-width: 1100px) {
+  .top, .sets, .ctl, .stage, .queries { grid-template-columns: 1fr !important; }
+  .queries { gap: 24px; }
+  .queries .q, .queries .q2 { padding: 18px 0 0; }
+  .seg { --cols: 1 !important; }
+  .top h1 { font-size: 56px; }
 }
-
-
-@layer utilities {
-  /* Light mode: make checked 'vi' indicators lighter */
-  .theme-light .cool-check:checked {
-    background: linear-gradient(
-      135deg,
-      rgba(216,180,254,0.9),
-      rgba(196,181,253,0.9),
-      rgba(186,230,253,0.9)
-    ) !important;
-    box-shadow: 0 0 0 1px rgba(15,23,42,0.08),
-      0 6px 16px rgba(15,23,42,0.12) !important;
-  }
+@media (max-width: 760px) {
+  .weigh { grid-template-columns: 1fr; }
+  .bal { margin: 0; padding: 0; }
+  .scale { max-height: 200px; }
+  .wt { font-size: 12px; }
+  .wt .c2, .wt .c4 { width: auto; }
+  .wt .disc { display: none; }
 }
-
-
-@layer utilities {
-  /* Bigger text inside all popups / tooltips / explanation boxes */
-  [role="tooltip"],
-  .info-popover {
-    font-size: 1.05rem;
-    line-height: 1.6;
-  }
+/* A phone: smaller marks and type, so nothing is cut or runs over its box. */
+@media (max-width: 600px) {
+  .sheet { padding: 0 12px 0 28px; }
+  .cell { padding: 16px; }
+  .step { width: 48px; height: 48px; font-size: 30px; box-shadow: inset 0 0 0 3px var(--ink); }
+  .step .ok { width: 24px; height: 24px; }
+  .cell.set, .pick .cell.head, .ctl .cell:first-child, .stage > .rhead { padding-left: 36px; }
+  .cell.set { --pt: 16px; --pr: 16px; --pl: 36px; --up: 0px; --dn: 14px; }
+  .top h1 { font-size: 44px; }
+  .top .sub { font-size: 24px; }
+  .data h2, .pick h2, .rhead h2 { font-size: 28px; }
+  .data .file { font-size: 28px; }
+  .data .dims { font-size: 22px; }
+  .stage { --r: 20px; --rh: 24px; }
+  .qr { font-size: 15px; column-gap: 10px; }
+  .btn, .pick .row > .btn { height: 52px; padding: 0 16px; font-size: 22px; }
+  .pick .row { align-items: stretch !important; gap: 16px; }
+  .pick .row > .btn { width: 100%; }
+  .set .crit { height: auto; max-height: 240px; }
+  .set .crit li, .set .crit.none, .set p { font-size: 22px; }
+  .set .count { font-size: 20px; white-space: nowrap; }
+  .set .tailrow { flex-wrap: wrap; gap: 8px 16px; }
+  .set .ed .line { font-size: 24px; }
+  .set select { font-size: 22px; }
+  .ctl .lab, .ctl input[type=number] { font-size: 24px; font-variant-numeric: tabular-nums; }
+  .q .qhead { flex-wrap: wrap; gap: 8px; }
+  .q h3 { font-size: 24px; }
+  .q pre { font-size: min(18px, calc(165cqi / var(--n, 40))); }
+  .q .agg button { font-size: 20px; }
+  .stage > .cell:not(.rhead) { padding: 12px 8px; }
+  .weigh > .wbox { min-width: 0; }
+  .wt .nm { white-space: normal; gap: .4em; }
+  .wt .sd { font-size: .92em; }
 }
-
-/* ------------------------------------------------------------------------
-   Light theme refresh: white surfaces instead of grey fills, hairline borders,
-   visible form fields, and solid run buttons with white text.
-   ------------------------------------------------------------------------ */
-@layer utilities {
-  .theme-light .glass-card {
-    background: #ffffff !important;
-    border-color: #e2e8f0 !important;
-    box-shadow: 0 1px 2px rgba(15,23,42,0.04), 0 12px 32px rgba(15,23,42,0.06) !important;
-    backdrop-filter: none !important;
-  }
-
-  /* Nested panels (file info, criteria builder, configuration, admin row). */
-  .theme-light .bg-slate-900\/5 {
-    background-color: #ffffff !important;
-    box-shadow: 0 1px 2px rgba(15,23,42,0.04);
-  }
-  .theme-light .border-white\/10,
-  .theme-light .border-white\/15,
-  .theme-light .border-white\/20 { border-color: #dbe1ea !important; }
-
-  /* Form fields: white, with a border that shows on a white panel. */
-  .theme-light .input,
-  .theme-light .cfg-input {
-    background-color: #ffffff !important;
-    border-color: #cbd5e1 !important;
-    color: #0f172a !important;
-    box-shadow: inset 0 1px 2px rgba(15,23,42,0.05);
-  }
-  .theme-light .input:focus,
-  .theme-light .cfg-input:focus {
-    border-color: #8b5cf6 !important;
-    box-shadow: 0 0 0 3px rgba(139,92,246,0.18);
-  }
-
-  /* Secondary buttons (Remove, +, Add, Close). */
-  .theme-light .btn-secondary {
-    background-color: #ffffff !important;
-    border-color: #cbd5e1 !important;
-    color: #0f172a !important;
-    box-shadow: 0 1px 2px rgba(15,23,42,0.06);
-  }
-  .theme-light .btn-secondary:hover { background-color: #f8fafc !important; }
-
-  /* Dataset preview: a plain table with hairline rules, no grey bands. */
-  .theme-light .preview-box { background-color: #ffffff !important; }
-  .theme-light .preview-head { background-color: #ffffff !important; }
-  .theme-light .preview-head th { color: #64748b !important; border-color: #e2e8f0 !important; }
-  .theme-light .preview-row { background-color: transparent !important; }
-  .theme-light .preview-row td { color: #1e293b !important; border-color: #f1f5f9 !important; }
-
-  /* Criteria chips. */
-  .theme-light .pill {
-    background-color: #f5f3ff !important;
-    border-color: #ddd6fe !important;
-    color: #4c1d95 !important;
-  }
-
-  /* Run buttons keep their white text (the generic .text-white remap above
-     would otherwise darken it) and get a lighter shadow on white. */
-  .theme-light .btn-run,
-  .theme-light .btn-run-models { color: #ffffff !important; }
-  .theme-light .btn-run { box-shadow: 0 8px 22px rgba(168,85,247,0.28) !important; }
-  .theme-light .btn-run-models { box-shadow: 0 8px 22px rgba(16,185,129,0.26) !important; }
-}
-
-/* Light page: white with a faint brand tint in the top corners. */
-.page-light {
-  background:
-    radial-gradient(900px circle at 0% 0%, rgba(14,165,233,0.07), transparent 45%),
-    radial-gradient(900px circle at 100% 0%, rgba(236,72,153,0.06), transparent 45%),
-    #ffffff;
-}
-
-/* Dark theme counterparts of the light-theme refresh, so both themes share the
-   same accents: violet criteria chips and clearly bordered form fields. */
-.theme-dark .pill {
-  background-color: rgba(139,92,246,0.16);
-  border-color: rgba(167,139,250,0.40);
-  color: #ede9fe;
-}
-.theme-dark .cfg-input,
-.theme-dark .input {
-  background-color: rgba(15,23,42,0.65);
-  border-color: rgba(255,255,255,0.22);
-}
-.theme-dark .cfg-input:focus,
-.theme-dark .input:focus {
-  border-color: #a78bfa;
-  box-shadow: 0 0 0 3px rgba(167,139,250,0.25);
-}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

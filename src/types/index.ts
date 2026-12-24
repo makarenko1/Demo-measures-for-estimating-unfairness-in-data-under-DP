@@ -5,8 +5,7 @@
  * These types represent the structure of data flowing between frontend and backend.
  */
 
-import type { BarGraphData } from "../components/InteractiveGraph";
-import type { MeasureKey } from "../components/LeftPanel";
+import type { BarGraphData, MeasureKey } from "../lib/types";
 
 /**
  * Result from a single unfairness measure calculation
@@ -25,6 +24,8 @@ export type MeasureResult = {
    *  unclipped mean plus the count to size its confidence interval. */
   rawValues?: number[];
   runs?: number;
+  /** How far a measure is that works through the data in blocks, until its first score. */
+  progress?: { done: number; total: number };
   main: BarGraphData;                        // Histogram data for the measure
   verification: BarGraphData;                // Kept for backward compatibility
 };

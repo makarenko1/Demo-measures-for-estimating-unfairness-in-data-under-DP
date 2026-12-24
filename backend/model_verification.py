@@ -134,8 +134,9 @@ def _make_xy(
     feature_cols = [c for c in df.columns if c != label_col]
     Xdf = df[feature_cols].copy()
 
-    # s and a are derived from original columns
-    s = _to_binary_series(df[protected_col])
+    # s and a keep their original values: the parity gap is the largest difference between any
+    # two groups of the protected attribute, so its values must not be merged into two halves.
+    s = df[protected_col].to_numpy()
     a = None
     if admissible_col is not None and admissible_col in df.columns:
         # keep raw values for grouping (do NOT binarize), mirroring main.py behavior
@@ -150,7 +151,7 @@ def _make_xy(
     # y: best-effort binary 0/1
     y = _to_binary_series(df[label_col])
 
-    return X, y.astype(int), s.astype(int), a
+    return X, y.astype(int), s, a
 
 
 def _gap_positive_rate(yhat: np.ndarray, s: np.ndarray) -> float:
